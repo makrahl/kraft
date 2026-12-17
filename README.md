@@ -1,6 +1,6 @@
 # Kraft
 
-Trainingslogbuch fürs Handy: Übungen als Kacheln, Gewicht und Wiederholungen pro Session, Verlauf mit Diagramm, Trainings mit Vorlagen und ein Neuro-Protokoll nach Lars Lienhard.
+Trainingslogbuch fürs Handy: Übungen als Kacheln, Gewicht und Wiederholungen pro Session, Verlauf mit Diagramm, eigene Trainingstage und ein Neuro-Protokoll nach Lars Lienhard.
 
 **App:** https://makrahl.github.io/kraft/
 
@@ -19,7 +19,7 @@ Alle Daten liegen **nur auf dem eigenen Handy** (localStorage). Jeder sieht nur 
 
 - `index.html` – Gerüst
 - `css/app.css` – Design
-- `js/data.js` – Übungspool, Neuro-Übungen, Tests und 24-Wochen-Plan (aus „Trainingsplan Neuroathletik“)
+- `js/data.js` – Übungspool, Neuro-Übungen, Tests und 24-Wochen-Plan
 - `js/app.js` – App-Logik
 - `sw.js` – Offline-Modus. **Bei jeder Änderung `CACHE` hochzählen** (z. B. `kraft-v2`).
 - `manifest.webmanifest`, `icons/` – Installation als App

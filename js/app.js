@@ -2,7 +2,7 @@
 /* Kraft – Trainingslogbuch. Alle Daten bleiben lokal auf dem Gerät (localStorage). */
 
 const KEY = 'kraft.v1';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 /* ================= Icons ================= */
 const I = {
@@ -440,7 +440,7 @@ function viewHome() {
     <div class="empty-state">
       <div class="big-ic">${I.dumbbell}</div>
       <h2>Starte mit deinen Übungen</h2>
-      <p>Hol dir Übungen aus dem Pool deines Trainingsplans oder lege eigene an. Jede Übung wird hier zur Kachel.</p>
+      <p>Hol dir Übungen aus dem Übungspool oder lege eigene an. Jede Übung wird hier zur Kachel.</p>
       <a class="btn primary block" href="#/pool">Zum Übungspool</a>
       <button class="btn block" style="margin-top:10px" data-action="new-exercise">Eigene Übung anlegen</button>
     </div>` : `
@@ -523,7 +523,7 @@ function viewExercise(id) {
         <span class="chev">${I.edit}</span></a>`).join('')}</div>` : '';
 
   const info = (ex.desc || targetText(ex)) ? `<div class="card">
-      ${targetText(ex) ? `<div class="small"><b>Vorgabe:</b> ${esc(targetText(ex))}</div>` : ''}
+      ${targetText(ex) ? `<div class="small"><b>Ziel:</b> ${esc(targetText(ex))}</div>` : ''}
       ${ex.desc ? `<details class="howto"><summary>Ausführung anzeigen</summary><p>${esc(ex.desc)}</p></details>` : ''}
     </div>` : '';
 
@@ -658,43 +658,80 @@ function viewTraining() {
 
   return `
     <header class="top"><h1>Training</h1></header>
-    ${db.exercises.length ? `<button class="start-btn" data-action="pick" data-mode="new">${I.play}Neues Training zusammenstellen</button>` :
-      `<div class="empty-state"><div class="big-ic">${I.dumbbell}</div><h2>Erst Übungen anlegen</h2><p>Für ein Training brauchst du Übungen. Hol sie dir aus dem Pool.</p><a class="btn primary block" href="#/pool">Zum Übungspool</a></div>`}
-    ${tpl.length ? `<p class="section-title">Vorlagen</p><div class="list">${tpl.map(t => {
+    <p class="section-title" style="display:flex;align-items:center;justify-content:space-between;margin-top:4px">Meine Trainingstage
+      <button class="btn sm soft" data-action="pick" data-mode="tpl">${I.plus}Neuer Tag</button></p>
+    ${tpl.length ? `<div class="list">${tpl.map(t => {
       const names = t.exIds.map(id => exById(id)).filter(Boolean).map(e => e.name);
       return `<div class="row"><button class="grow" data-action="start-template" data-id="${t.id}" style="border:0;background:none;text-align:left;padding:0">
           <div class="ttl">${esc(t.name)}</div><div class="meta">${names.length} Übungen · ${esc(names.slice(0, 4).join(', '))}${names.length > 4 ? ' …' : ''}</div></button>
-        <button class="icon-btn" data-action="pick" data-mode="edit" data-id="${t.id}" aria-label="Vorlage bearbeiten" style="width:38px;height:38px">${I.edit}</button>
-        <button class="icon-btn" data-action="start-template" data-id="${t.id}" aria-label="Vorlage starten" style="width:38px;height:38px;background:var(--accent);color:#fff;border-color:var(--accent)">${I.play.replace('<svg', '<svg style="fill:currentColor;stroke:none"')}</button></div>`;
-    }).join('')}</div>` : db.exercises.length ? `<p class="small muted" style="margin:0 4px 12px">Tipp: Beim Zusammenstellen kannst du das Training als Vorlage speichern, z. B. „Montag Gym“.</p>` : ''}
+        <button class="icon-btn" data-action="pick" data-mode="edit" data-id="${t.id}" aria-label="Trainingstag bearbeiten" style="width:38px;height:38px">${I.edit}</button>
+        <button class="icon-btn" data-action="start-template" data-id="${t.id}" aria-label="Trainingstag starten" style="width:38px;height:38px;background:var(--accent);color:#fff;border-color:var(--accent)">${I.play.replace('<svg', '<svg style="fill:currentColor;stroke:none"')}</button></div>`;
+    }).join('')}</div>` : `<button class="card" data-action="pick" data-mode="tpl" style="display:block;width:100%;text-align:left;border-style:dashed;cursor:pointer">
+      <b>Lege deinen ersten Trainingstag an</b>
+      <p class="small muted" style="margin:4px 0 0">Gib ihm einen Namen, z. B. „Push-Tag“ oder „Montag Gym“, und wähle die Übungen in deiner Reihenfolge. Danach startest du ihn mit einem Tipp.</p></button>`}
+    <button class="btn block" data-action="pick" data-mode="new" style="margin-top:4px">${I.play}Spontanes Training ohne Plan</button>
     ${dates.length ? `<p class="section-title">Letzte Trainingstage</p><div class="list">${dates.map(d => {
       const exs = [...new Set(byDate[d].map(l => l.exId))].map(exById).filter(Boolean);
       return `<div class="row"><span class="row-ic">${parseISO(d).getDate()}</span><div class="grow"><div class="ttl">${esc(fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><div class="meta">${esc(exs.map(e => e.name).join(', '))}</div></div></div>`;
     }).join('')}</div>` : ''}`;
 }
 
-function pickSheet() {
-  const ex = [...db.exercises].sort((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat) || a.name.localeCompare(b.name, 'de'));
-  const title = pick.mode === 'new' ? 'Training zusammenstellen' : pick.mode === 'edit' ? 'Vorlage bearbeiten' : 'Übungen hinzufügen';
+/* Auswahl im Picker: eigene Übungen (id) und noch nicht hinzugefügte Pool-Übungen ('pool:' + id) */
+function pickItems() {
+  const mine = db.exercises.map(e => ({ key: e.id, name: e.name, cat: e.cat, meta: targetText(e) || TYPES[e.type].label, pool: false }));
+  const fromPool = POOL.filter(p => !inMine(p.id)).map(p => ({ key: 'pool:' + p.id, name: p.name, cat: p.cat, meta: TYPES[p.type].label, pool: true }));
+  return [...mine, ...fromPool].sort((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat) || a.pool - b.pool || a.name.localeCompare(b.name, 'de'));
+}
+function pickName(key) {
+  if (key.startsWith('pool:')) { const p = POOL.find(x => x.id === key.slice(5)); return p ? p.name : ''; }
+  const e = exById(key); return e ? e.name : '';
+}
+function pickList() {
+  const q = (pick.q || '').trim().toLowerCase();
+  const items = pickItems().filter(it => !q || it.name.toLowerCase().includes(q) || it.cat.toLowerCase().includes(q));
+  if (!items.length) return '<p class="muted small" style="text-align:center;padding:16px">Nichts gefunden. Eigene Übungen legst du im Pool an.</p>';
   let cat = '';
-  const rows = ex.map(e => {
-    const idx = pick.ids.indexOf(e.id);
-    const head = e.cat !== cat ? (cat = e.cat, `<div class="section-title" style="margin:14px 4px 6px">${esc(e.cat)}</div>`) : '';
-    return `${head}<button class="pick ${idx >= 0 ? 'on' : ''}" data-action="pick-toggle" data-id="${e.id}" style="background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:6px">
-      <span class="ord">${idx >= 0 ? idx + 1 : ''}</span><div class="grow"><div class="nm">${esc(e.name)}</div><div class="meta">${esc(targetText(e) || TYPES[e.type].label)}</div></div></button>`;
+  return items.map(it => {
+    const idx = pick.ids.indexOf(it.key);
+    const head = it.cat !== cat ? (cat = it.cat, `<div class="section-title" style="margin:14px 4px 6px">${esc(it.cat)}</div>`) : '';
+    return `${head}<button class="pick ${idx >= 0 ? 'on' : ''}" data-action="pick-toggle" data-id="${esc(it.key)}" style="background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:6px">
+      <span class="ord">${idx >= 0 ? idx + 1 : ''}</span><div class="grow"><div class="nm">${esc(it.name)}</div><div class="meta">${esc(it.meta)}${it.pool ? ' · aus dem Pool' : ''}</div></div></button>`;
   }).join('');
-  const nameField = pick.mode !== 'add' ? `<div class="field"><label for="p-name">${pick.mode === 'edit' ? 'Name der Vorlage' : 'Name (optional)'}</label>
-      <input type="text" id="p-name" value="${esc(pick.name || '')}" placeholder="z. B. Montag Gym"></div>` : '';
-  const saveTpl = pick.mode === 'new' ? `<label style="display:flex;gap:10px;align-items:center;margin:-4px 0 14px;font-size:14px"><input type="checkbox" id="p-save" ${pick.saveTpl ? 'checked' : ''} style="width:20px;height:20px"> Als Vorlage speichern</label>` : '';
+}
+function pickOrder() {
+  if (!pick.ids.length) return '';
+  return `<div class="small" style="margin:0 0 12px;line-height:1.6"><b>Reihenfolge:</b> ${pick.ids.map((k, i) => `${i + 1}. ${esc(pickName(k))}`).join(' · ')}</div>`;
+}
+function pickSheet() {
+  const m = pick.mode, isTpl = m === 'tpl' || m === 'edit';
+  const title = m === 'new' ? 'Spontanes Training' : m === 'tpl' ? 'Neuer Trainingstag' : m === 'edit' ? 'Trainingstag bearbeiten' : 'Übungen hinzufügen';
+  const topName = isTpl ? `<div class="field"><label for="p-name">Name des Trainingstags</label>
+      <input type="text" id="p-name" value="${esc(pick.name || '')}" placeholder="z. B. Push-Tag oder Montag Gym" autocomplete="off"></div>` : '';
+  const footName = m === 'new' ? `<div class="field"><label for="p-name">Name (optional)</label>
+      <input type="text" id="p-name" value="${esc(pick.name || '')}" placeholder="z. B. Oberkörper" autocomplete="off"></div>
+    <label style="display:flex;gap:10px;align-items:center;margin:-4px 0 14px;font-size:14px"><input type="checkbox" id="p-save" ${pick.saveTpl ? 'checked' : ''} style="width:20px;height:20px"> Als Trainingstag speichern</label>` : '';
   const cnt = pick.ids.length ? ` (${pick.ids.length})` : '';
-  const btn = pick.mode === 'new' ? `${I.play.replace('<svg', '<svg style="fill:currentColor;stroke:none"')}Training starten${cnt}` : pick.mode === 'edit' ? `Vorlage speichern${cnt}` : `Hinzufügen${cnt}`;
+  const play = I.play.replace('<svg', '<svg style="fill:currentColor;stroke:none"');
+  const btn = m === 'new' ? `${play}Training starten${cnt}` : isTpl ? `Trainingstag speichern${cnt}` : `Hinzufügen${cnt}`;
   return `<h2>${title}</h2>
-    <p class="small muted" style="margin:-8px 0 10px">Tippe die Übungen in der Reihenfolge an, in der du sie machen willst.</p>
-    ${rows}
-    <div class="sheet-foot">${nameField}${saveTpl}
+    ${topName}
+    <p class="small muted" style="margin:-4px 0 10px">Tippe die Übungen in der Reihenfolge an, in der du sie machen willst. Nochmal tippen entfernt sie.</p>
+    <div class="search" style="margin-bottom:4px">${I.search}<input type="search" id="p-q" placeholder="Übung suchen" value="${esc(pick.q || '')}" autocomplete="off"></div>
+    <div id="pick-list">${pickList()}</div>
+    <div class="sheet-foot"><div id="pick-order">${pickOrder()}</div>${footName}
       <button class="btn primary block" data-action="pick-done" style="min-height:54px">${btn}</button>
-      ${pick.mode === 'edit' ? `<button class="btn block danger" data-action="delete-template" style="margin-top:10px">${I.trash}Vorlage löschen</button>` : ''}
+      ${m === 'edit' ? `<button class="btn block danger" data-action="delete-template" style="margin-top:10px">${I.trash}Trainingstag löschen</button>` : ''}
     </div>`;
+}
+/* Pool-Schlüssel beim Speichern in echte Übungen umwandeln */
+function resolvePick(keys) {
+  return keys.map(k => {
+    if (!k.startsWith('pool:')) return k;
+    const p = POOL.find(x => x.id === k.slice(5));
+    if (!p) return null;
+    const ex = inMine(p.id) || addFromPool(p);
+    return ex.id;
+  }).filter(Boolean);
 }
 
 function startWorkout(exIds, name, templateId) {
@@ -717,43 +754,37 @@ function finishSheet() {
       ${vol > 0 ? `<div><b class="num">${fmtN(Math.round(vol))} kg</b><span>bewegtes Gewicht</span></div>` : `<div><b class="num">${sumOf(logs, l => sumOf(l.sets, s => s.reps || 0))}</b><span>Wiederholungen</span></div>`}
     </div>
     ${prs.length ? `<div class="suggest" style="background:#FBF3DA;color:#7A5B00"><span style="color:var(--gold)">${I.crown.replace('<svg', '<svg width="22" height="22" style="fill:none;stroke:currentColor;stroke-width:1.8"')}</span><div class="grow"><b>Neue Rekorde</b><br><span class="small">${esc(prs.join(', '))}</span></div></div>` : ''}
-    ${!w.templateId && w.exIds.length ? `<div class="field"><label for="fin-name">Als Vorlage speichern (optional)</label><input type="text" id="fin-name" value="${esc(w.name || '')}" placeholder="Name, z. B. Freitag Gym"></div>` : ''}
+    ${!w.templateId && w.exIds.length ? `<div class="field"><label for="fin-name">Als Trainingstag speichern (optional)</label><input type="text" id="fin-name" value="${esc(w.name || '')}" placeholder="Name, z. B. Freitag Gym"></div>` : ''}
     <button class="btn primary block" data-action="finish-confirm" style="min-height:54px">Training abschließen</button>
     <button class="btn block" data-action="close-sheet" style="margin-top:10px">Weiter trainieren</button>`;
 }
 
 /* ================= Ansicht: Übungspool ================= */
-const DAY_CHIPS = { Mo: 'Mo Gym', Mi: 'Mi Zuhause', Fr: 'Fr Gym', So: 'So Ausdauer' };
 const inMine = poolId => db.exercises.find(e => e.poolId === poolId);
 
 function poolList() {
   const q = ui.poolQuery.trim().toLowerCase();
   const f = ui.poolFilter;
-  const items = POOL.filter(p => (f === 'Alle' || p.cat === f || (DAY_CHIPS[f] && p.days && p.days.includes(f))) &&
+  const items = POOL.filter(p => (f === 'Alle' || p.cat === f) &&
     (!q || p.name.toLowerCase().includes(q) || p.cat.toLowerCase().includes(q)));
   if (!items.length) return '<p class="muted small" style="text-align:center;padding:20px">Nichts gefunden. Leg die Übung einfach selbst an.</p>';
-  let bulk = '';
-  if (DAY_CHIPS[f]) {
-    const missing = items.filter(p => !inMine(p.id)).length;
-    bulk = missing ? `<button class="btn soft block" data-action="pool-add-all" style="margin-bottom:12px">${I.plus}Alle ${missing} Übungen von ${esc(DAYS[f])} hinzufügen</button>` : '';
-  }
-  return bulk + items.map(p => {
+  return items.map(p => {
     const mine = inMine(p.id);
     return `<div class="pool-item"><div class="head"><div class="grow">
-        <div class="nm">${esc(p.name)}</div><div class="tg">${esc(targetText(p))}</div>
-        <div class="days"><span class="pill gray">${esc(p.cat)}</span>${(p.days || []).map(d => `<span class="pill">${esc(d)}</span>`).join('')}</div></div>
+        <div class="nm">${esc(p.name)}</div>
+        <div class="days"><span class="pill gray">${esc(p.cat)}</span><span class="pill">${esc(TYPES[p.type].label)}</span></div></div>
       <button class="add-btn ${mine ? 'on' : ''}" data-action="${mine ? 'pool-open' : 'pool-add'}" data-id="${p.id}" aria-label="${mine ? 'Übung öffnen' : 'Zu meinen Übungen hinzufügen'}">${mine ? I.check : I.plus}</button></div>
       <details class="howto"><summary>Ausführung</summary><p>${esc(p.desc)}</p></details></div>`;
   }).join('');
 }
 
 function viewPool() {
-  const chips = ['Alle', ...Object.keys(DAY_CHIPS), ...CATS.filter(c => POOL.some(p => p.cat === c))];
+  const chips = ['Alle', ...CATS.filter(c => POOL.some(p => p.cat === c))];
   return `
-    <header class="top"><h1>Übungspool<span class="sub">aus deinem Trainingsplan · ${POOL.length} Übungen</span></h1>
+    <header class="top"><h1>Übungspool<span class="sub">${POOL.length} Übungen</span></h1>
       <button class="btn sm soft" data-action="new-exercise">${I.plus}Eigene</button></header>
     <div class="search">${I.search}<input type="search" id="pool-q" placeholder="Übung suchen" value="${esc(ui.poolQuery)}" autocomplete="off"></div>
-    <div class="chips">${chips.map(c => `<button class="chip ${c === ui.poolFilter ? 'on' : ''}" data-action="pool-filter" data-v="${esc(c)}">${esc(DAY_CHIPS[c] || c)}</button>`).join('')}</div>
+    <div class="chips">${chips.map(c => `<button class="chip ${c === ui.poolFilter ? 'on' : ''}" data-action="pool-filter" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     <div id="pool-list">${poolList()}</div>`;
 }
 
@@ -1138,7 +1169,7 @@ const A = {
   /* Training */
   pick: t => {
     const mode = t.dataset.mode;
-    if (mode === 'edit') { const tp = db.templates.find(x => x.id === t.dataset.id); pick = { mode, id: tp.id, ids: [...tp.exIds], name: tp.name }; }
+    if (mode === 'edit') { const tp = db.templates.find(x => x.id === t.dataset.id); pick = { mode, id: tp.id, ids: tp.exIds.filter(id => exById(id)), name: tp.name }; }
     else if (mode === 'add') pick = { mode, ids: [] };
     else pick = { mode, ids: [], name: '', saveTpl: false };
     openSheet(pickSheet());
@@ -1158,35 +1189,37 @@ const A = {
     const nm = $('#p-name'), sv = $('#p-save');
     const name = nm ? nm.value.trim() : '';
     if (!pick.ids.length) { toast('Wähle mindestens eine Übung'); return; }
-    if (pick.mode === 'edit') {
-      if (!name) { toast('Gib der Vorlage einen Namen'); return; }
-      const tp = db.templates.find(x => x.id === pick.id);
-      tp.name = name; tp.exIds = [...pick.ids];
-      save(); await closeSheet(); toast('Vorlage gespeichert', 'check'); rerender(); return;
+    if (pick.mode === 'edit' || pick.mode === 'tpl') {
+      if (!name) { toast('Gib dem Trainingstag einen Namen'); if (nm) nm.focus(); return; }
+      const ids = resolvePick(pick.ids);
+      if (pick.mode === 'edit') { const tp = db.templates.find(x => x.id === pick.id); tp.name = name; tp.exIds = ids; }
+      else db.templates.push({ id: uid(), name, exIds: ids });
+      save(); await closeSheet(); toast('Trainingstag gespeichert', 'check'); rerender(); return;
     }
     if (pick.mode === 'add') {
-      pick.ids.forEach(id => { if (!db.workout.exIds.includes(id)) db.workout.exIds.push(id); });
+      resolvePick(pick.ids).forEach(id => { if (!db.workout.exIds.includes(id)) db.workout.exIds.push(id); });
       save(); await closeSheet(); rerender(); return;
     }
     let tplId = null;
+    if (sv && sv.checked && !name) { toast('Gib dem Trainingstag einen Namen'); if (nm) nm.focus(); return; }
+    const ids = resolvePick(pick.ids);
     if (sv && sv.checked) {
-      if (!name) { toast('Gib der Vorlage einen Namen'); return; }
       tplId = uid();
-      db.templates.push({ id: tplId, name, exIds: [...pick.ids] });
+      db.templates.push({ id: tplId, name, exIds: [...ids] });
     }
-    startWorkout(pick.ids, name, tplId);
+    startWorkout(ids, name, tplId);
     await closeSheet();
     rerender();
   },
   'delete-template': async () => {
-    if (!confirm('Vorlage löschen? Deine Einträge bleiben erhalten.')) return;
+    if (!confirm('Trainingstag löschen? Deine Einträge bleiben erhalten.')) return;
     db.templates = db.templates.filter(x => x.id !== pick.id);
     save(); await closeSheet(); rerender();
   },
   'start-template': t => {
     const tp = db.templates.find(x => x.id === t.dataset.id);
     const ids = tp.exIds.filter(id => exById(id));
-    if (!ids.length) { toast('Die Vorlage enthält keine Übungen mehr'); return; }
+    if (!ids.length) { toast('Der Trainingstag enthält keine Übungen mehr'); return; }
     startWorkout(ids, tp.name, tp.id);
     rerender();
   },
@@ -1211,15 +1244,6 @@ const A = {
   'pool-add': t => {
     const p = POOL.find(x => x.id === t.dataset.id);
     if (addFromPool(p)) { save(); toast(`${p.name} hinzugefügt`, 'check'); }
-    $('#pool-list').innerHTML = poolList();
-  },
-  'pool-add-all': () => {
-    const f = ui.poolFilter;
-    const items = POOL.filter(p => p.days && p.days.includes(f));
-    let n = 0;
-    items.forEach(p => { if (addFromPool(p)) n++; });
-    save();
-    toast(`${n} Übungen hinzugefügt`, 'check');
     $('#pool-list').innerHTML = poolList();
   },
   'pool-open': t => { const ex = inMine(t.dataset.id); if (ex) go('/ex/' + ex.id); },
@@ -1314,6 +1338,8 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'pool-q') { ui.poolQuery = t.value; $('#pool-list').innerHTML = poolList(); return; }
+  if (t.id === 'p-q') { pick.q = t.value; $('#pick-list').innerHTML = pickList(); return; }
+  if (t.id === 'p-name') { pick.name = t.value; return; }
   if (t.id === 'n-ex') {
     const hit = NEURO_POOL.find(n => n.name.toLowerCase() === t.value.trim().toLowerCase());
     if (hit) { $('#n-sys').value = hit.system; if (!$('#n-page').value.trim() && hit.page) $('#n-page').value = hit.page; }
