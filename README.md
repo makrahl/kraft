@@ -6,13 +6,13 @@ Trainingslogbuch fürs Handy: Übungen als Kacheln, Gewicht und Wiederholungen p
 
 ## Installieren (Android)
 
-1. Den Link oben in **Chrome** öffnen.
-2. Unten erscheint „Als App installieren“ (oder Menü ⋮ → *App installieren* / *Zum Startbildschirm hinzufügen*).
+1. Den Link oben in **Firefox** öffnen (nicht im privaten Modus).
+2. Menü ⋮ → *Installieren* oder *Zum Startbildschirm hinzufügen*.
 3. Kraft startet danach wie eine normale App, auch offline im Gym.
 
 ## Daten
 
-Alle Daten liegen **nur auf dem eigenen Handy** (localStorage). Jeder sieht nur seine eigenen Werte.
+Alle Daten liegen **nur auf dem eigenen Handy** (localStorage). Jeder Eintrag gehört Daniel oder Martin; die Häkchen „Wer trainiert?“ legen fest, für wen eingetragen und angezeigt wird. Zwischen zwei Handys wird nichts abgeglichen.
 Über das Regler-Symbol oben rechts → **Backup speichern/teilen** und **Backup laden** (z. B. bei Handywechsel).
 
 ## Aufbau

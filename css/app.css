@@ -301,3 +301,20 @@ details.howto p { margin: 6px 0 2px; font-size: 14px; line-height: 1.55; color: 
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------- Personen ---------- */
+.who { margin: 0 0 14px; }
+.who-lbl { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 0 4px 6px; }
+.who-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.who-btn { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--ink-2); font-size: 15px; font-weight: 600; text-align: left; }
+.who-btn .box { width: 22px; height: 22px; border: 2px solid var(--ink-3); border-radius: 7px; display: grid; place-items: center; flex: none; }
+.who-btn .box svg { width: 14px; height: 14px; fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.who-btn.on { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+.who-btn.on .box { background: var(--accent); border-color: var(--accent); }
+.who-btn.on .box svg { visibility: visible; }
+.tile .t-duo { margin-top: 4px; }
+.tile .t-duo .p { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-2); min-height: 20px; }
+.tile .t-duo .v { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.1; }
+.row .meta b { font-weight: 700; }
+.row .meta b.ok { color: var(--good); }
+body.gate .tabbar { display: none; }

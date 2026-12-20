@@ -2,7 +2,8 @@
 /* Kraft – Trainingslogbuch. Alle Daten bleiben lokal auf dem Gerät (localStorage). */
 
 const KEY = 'kraft.v1';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
+const PEOPLE = ['Daniel', 'Martin'];
 
 /* ================= Icons ================= */
 const I = {
@@ -65,12 +66,18 @@ const secLabel = s => s < 60 ? `${s} s` : (s % 60 === 0 ? `${s / 60} Min` : fmtS
 
 /* ================= Daten ================= */
 function freshDB() {
-  return { v: 1, exercises: [], logs: [], templates: [], workout: null, neuro: [], tests: [], top: {}, settings: { planStart: '', lastBackup: '' } };
+  return { v: 1, people: [], exercises: [], logs: [], templates: [], workout: null, neuro: [], tests: [], top: {}, settings: { planStart: '', lastBackup: '' } };
+}
+function normalizeDB(d) {
+  const f = freshDB();
+  const n = Object.assign(f, d, { settings: Object.assign(f.settings, d.settings || {}) });
+  n.people = PEOPLE.filter(p => (n.people || []).includes(p));
+  return n;
 }
 function loadDB() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && d.v === 1) { const f = freshDB(); return Object.assign(f, d, { settings: Object.assign(f.settings, d.settings || {}) }); }
+    if (d && d.v === 1) return normalizeDB(d);
   } catch (e) { /* ignore */ }
   return freshDB();
 }
@@ -79,12 +86,22 @@ let persistAsked = false;
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(db)); }
   catch (e) { toast('Speichern fehlgeschlagen – bitte Backup machen'); }
-  if (!persistAsked && navigator.storage && navigator.storage.persist) { persistAsked = true; navigator.storage.persist().catch(() => {}); }
+  if (!persistAsked && navigator.storage && navigator.storage.persist) {
+    persistAsked = true;
+    navigator.storage.persisted().then(p => p || navigator.storage.persist()).catch(() => {});
+  }
 }
 
+/* Personen: db.people = wer gerade angehakt ist, jeder Eintrag trägt „who“ */
+const both = () => db.people.length > 1;
+const curWho = () => db.people.includes(ui.who) ? ui.who : db.people[0];
+const topKey = name => `${curWho()}|${name}`;
+const topOwned = k => PEOPLE.some(p => k.startsWith(p + '|'));
+const needsOwner = () => [...db.logs, ...db.neuro, ...db.tests].some(x => !x.who) || Object.keys(db.top).some(k => !topOwned(k));
+
 const exById = id => db.exercises.find(e => e.id === id);
-const logsOf = exId => db.logs.filter(l => l.exId === exId).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : a.ts - b.ts);
-const lastLog = exId => { const l = logsOf(exId); return l[l.length - 1] || null; };
+const logsOf = (exId, who = curWho()) => db.logs.filter(l => l.exId === exId && l.who === who).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : a.ts - b.ts);
+const lastLog = (exId, who) => { const l = logsOf(exId, who); return l[l.length - 1] || null; };
 
 /* ================= Übungsarten ================= */
 const TYPES = {
@@ -362,8 +379,10 @@ function goBack(fallback) {
 function routeParts() { return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean); }
 
 /* Zustand der Ansichten */
-const ui = { homeCat: 'Alle', poolFilter: 'Alle', poolQuery: '', neuroTab: 'log', chartMetric: {} };
+const ui = { homeCat: 'Alle', poolFilter: 'Alle', poolQuery: '', neuroTab: 'log', chartMetric: {}, who: null, gate: null };
 let form = null;
+let drafts = {};                              // angefangene Eingaben je Person
+let pass = { done: new Set(), first: null };  // ein Durchgang „Eintragen“ für beide
 let pick = null;
 let deferredInstall = null;
 
@@ -371,6 +390,9 @@ function render(keepScroll) {
   const y = window.scrollY;
   const [p, a, b] = routeParts();
   let html = '', tab = 'home';
+  const gate = !db.people.length || needsOwner();
+  document.body.classList.toggle('gate', gate);
+  if (gate) { view().innerHTML = viewWho(); window.scrollTo(0, 0); return; }
   switch (p || '') {
     case '': html = viewHome(); tab = 'home'; break;
     case 'ex': html = viewExercise(a); tab = 'home'; break;
@@ -391,10 +413,45 @@ window.addEventListener('hashchange', () => {
   navDepth++;
   if (sheetOpen) hideSheet();
   const r = location.hash;
-  if (!r.startsWith('#/log/')) form = null;
+  form = null;
   currentRoute = r;
+  startPass();
   render(false);
 });
+
+/* ================= Personen: Daniel / Martin ================= */
+const whoBtn = (p, on, action) => `<button class="who-btn ${on ? 'on' : ''}" role="checkbox" aria-checked="${on}" data-action="${action}" data-v="${p}"><span class="box">${I.check}</span>${p}</button>`;
+function whoBar() {
+  return `<div class="who" role="group" aria-label="Wer trainiert?"><span class="who-lbl">Wer trainiert?</span>
+    <div class="who-row">${PEOPLE.map(p => whoBtn(p, db.people.includes(p), 'who')).join('')}</div></div>`;
+}
+function personSeg(doneFor) {
+  if (!both()) return '';
+  return `<div class="seg" role="group" aria-label="Person">${db.people.map(p => `<button class="${p === curWho() ? 'on' : ''}" aria-pressed="${p === curWho()}" data-action="person" data-v="${p}">${doneFor && doneFor(p) ? '✓ ' : ''}${p}</button>`).join('')}</div>`;
+}
+function viewWho() {
+  const g = ui.gate = ui.gate || { people: [...db.people], owner: null };
+  const n = [...db.logs, ...db.neuro, ...db.tests].filter(x => !x.who).length;
+  return `<header class="top"><div style="flex:1"><p class="brand">Kraft</p><h1>Wer trainiert?</h1></div></header>
+    <p class="small muted" style="margin:0 4px 14px;line-height:1.5">Trainiert ihr gemeinsam, setzt beide Häkchen. Trainierst du allein, nur deins. Du kannst das jederzeit oben auf der Startseite ändern.</p>
+    <div class="who"><div class="who-row">${PEOPLE.map(p => whoBtn(p, g.people.includes(p), 'gate-who')).join('')}</div></div>
+    ${needsOwner() ? `<div class="card"><h2>Wem gehören die bisherigen Einträge?</h2>
+      <p class="small muted" style="margin:0 0 10px">${n ? `${n} ${n === 1 ? 'Eintrag ist' : 'Einträge sind'} noch keiner Person zugeordnet.` : 'Die Top-Liste ist noch keiner Person zugeordnet.'}</p>
+      <div class="seg" style="margin:0">${PEOPLE.map(p => `<button class="${g.owner === p ? 'on' : ''}" aria-pressed="${g.owner === p}" data-action="gate-owner" data-v="${p}">${p}</button>`).join('')}</div></div>` : ''}
+    <button class="btn primary block" data-action="gate-done" style="min-height:56px;margin-top:6px">Weiter</button>
+    ${isFirefox ? '<p class="small muted" style="margin:14px 4px 0;line-height:1.5">Fragt Firefox, ob Kraft Daten dauerhaft speichern darf, tippe auf „Erlauben“.</p>' : ''}`;
+}
+const isFirefox = /Firefox\//.test(navigator.userAgent);
+
+/* Beim Öffnen von „Eintragen“: mit der Person beginnen, die in diesem Training noch fehlt */
+function startPass() {
+  drafts = {};
+  pass = { done: new Set(), first: curWho() };
+  const [p, exId, logId] = routeParts();
+  if (p !== 'log' || logId || !both() || !db.workout) return;
+  const missing = db.people.filter(x => !doneLog(exId, x));
+  if (missing.length && !missing.includes(curWho())) ui.who = missing[0];
+}
 
 /* ================= Ansicht: Meine Übungen ================= */
 function planWeek() {
@@ -409,7 +466,7 @@ function viewHome() {
   const ex = db.exercises;
   const cats = ['Alle', ...CATS.filter(c => ex.some(e => e.cat === c))];
   if (!cats.includes(ui.homeCat)) ui.homeCat = 'Alle';
-  const lastDate = id => { const l = lastLog(id); return l ? l.date + String(l.ts).padStart(15, '0') : ''; };
+  const lastDate = id => db.people.map(p => { const l = lastLog(id, p); return l ? l.date + String(l.ts).padStart(15, '0') : ''; }).sort().pop();
   const list = ex.filter(e => ui.homeCat === 'Alle' || e.cat === ui.homeCat)
     .sort((a, b) => { const la = lastDate(a.id), lb = lastDate(b.id); if (la !== lb) return la < lb ? 1 : -1; return a.name.localeCompare(b.name, 'de'); });
 
@@ -421,6 +478,8 @@ function viewHome() {
   }
   if (deferredInstall && !isStandalone()) {
     banners += `<div class="banner plain"><span class="row-ic">${I.phone}</span><div class="grow"><b>Als App installieren</b><span class="small muted">Startet wie eine normale App, auch offline.</span></div><button class="btn sm primary" data-action="install">Installieren</button></div>`;
+  } else if (isFirefox && /Android/.test(navigator.userAgent) && !isStandalone() && !db.settings.hideInstall) {
+    banners += `<div class="banner plain"><span class="row-ic">${I.phone}</span><div class="grow"><b>Als App installieren</b><span class="small muted">Firefox-Menü ⋮ → „Installieren“ oder „Zum Startbildschirm hinzufügen“.</span></div><button class="icon-btn" data-action="hide-install" aria-label="Hinweis ausblenden">${I.x}</button></div>`;
   }
   if (db.logs.length >= 5) {
     const lb = db.settings.lastBackup;
@@ -456,10 +515,24 @@ function viewHome() {
       <div style="flex:1"><p class="brand">Kraft</p><h1>Meine Übungen</h1></div>
       <button class="icon-btn" data-action="settings" aria-label="Einstellungen und Backup">${I.gear}</button>
     </header>
-    ${banners}${start}${body}`;
+    ${whoBar()}${banners}${start}${body}`;
+}
+
+function tileDuo(ex) {
+  const lasts = db.people.map(p => lastLog(ex.id, p));
+  const dates = lasts.filter(Boolean).map(l => l.date).sort();
+  return `<a class="tile" href="#/ex/${ex.id}">
+    <div class="t-name" style="margin-right:0">${esc(ex.name)}</div>
+    ${db.people.map((p, i) => {
+      const l = lasts[i], h = l && headline(ex, l), ready = readyInfo(ex, l);
+      return `<div class="t-duo"><div class="p"><span>${p}</span>${ready ? `<span class="ready">${esc(ready.short)}</span>` : ''}</div>
+        <div class="v num">${h ? `${esc(h.big)}<span class="t-unit">${esc(h.unit)}</span>` : '–'}</div></div>`;
+    }).join('')}
+    <div class="t-foot" style="margin-top:auto;padding-top:6px"><span>${dates.length ? relDate(dates[dates.length - 1]) : 'Noch kein Eintrag'}</span></div></a>`;
 }
 
 function tileHTML(ex) {
+  if (both()) return tileDuo(ex);
   const logs = logsOf(ex.id);
   const last = logs[logs.length - 1];
   if (!last) {
@@ -533,7 +606,7 @@ function viewExercise(id) {
       <h1 class="sm">${esc(ex.name)}<span class="sub">${esc(ex.cat)} · ${esc(TYPES[ex.type].label)}</span></h1>
       <button class="icon-btn" data-action="edit-exercise" data-id="${ex.id}" aria-label="Übung bearbeiten">${I.edit}</button>
     </header>
-    ${hero}
+    ${personSeg()}${hero}
     <a class="btn primary block" href="#/log/${ex.id}" style="margin-bottom:12px">${I.plus}Eintrag für heute</a>
     ${chart}${records}${info}${hist}`;
 }
@@ -542,11 +615,11 @@ function viewExercise(id) {
 function defaultSet(ex) {
   return { kg: 0, reps: ex.repMax || ex.repMin || (ex.type === 'bw' ? 5 : 8), add: 0, sec: ex.type === 'time' ? (ex.secMin || 30) : 0, m: 0 };
 }
-function initForm(ex, log) {
-  let sets, rpe = null, note = '', date = today();
+function initForm(ex, log, who, key) {
+  let sets, rpe = null, note = '', date = pass.date || today();
   if (log) { sets = clone(log.sets); rpe = log.rpe || null; note = log.note || ''; date = log.date; }
   else {
-    const last = lastLog(ex.id);
+    const last = lastLog(ex.id, who);
     if (last) sets = clone(last.sets);
     else if (ex.presetSets) sets = clone(ex.presetSets);
     else sets = Array.from({ length: ex.sets || 3 }, () => defaultSet(ex));
@@ -554,17 +627,23 @@ function initForm(ex, log) {
   sets = sets.map(s => Object.assign(defaultSet(ex), s));
   if (!sets.length) sets = [defaultSet(ex)];
   const same = sets.every(s => sameSet(s, sets[0]));
-  form = { key: ex.id + '/' + (log ? log.id : ''), exId: ex.id, logId: log ? log.id : null, mode: same ? 'quick' : 'sets', n: sets.length, sets, rpe, note, date };
+  form = drafts[key] = { key, who, exId: ex.id, logId: log ? log.id : null, mode: same ? 'quick' : 'sets', n: sets.length, sets, rpe, note, date };
 }
+
+const savedFor = (exId, p) => pass.done.has(p) || (inWorkout(exId) && !!doneLog(exId, p));
+const nextPerson = (exId, who) => db.people.find(p => p !== who && !savedFor(exId, p)) || null;
 
 function viewLog(exId, logId) {
   const ex = exById(exId);
   if (!ex) { location.replace('#/'); return null; }
-  const log = logId ? db.logs.find(l => l.id === logId) : null;
+  let log = logId ? db.logs.find(l => l.id === logId) : null;
   if (logId && !log) { location.replace('#/ex/' + exId); return null; }
-  const key = ex.id + '/' + (log ? log.id : '');
-  if (!form || form.key !== key) initForm(ex, log);
-  const last = lastLog(ex.id);
+  const who = log ? log.who : curWho();
+  if (!log && inWorkout(ex.id)) log = doneLog(ex.id, who);
+  const key = `${ex.id}/${who}/${log ? log.id : ''}`;
+  if (drafts[key]) form = drafts[key]; else initForm(ex, log, who, key);
+  const next = logId ? null : nextPerson(ex.id, who);
+  const last = lastLog(ex.id, who);
   const ready = !log ? readyInfo(ex, last) : null;
   const fields = TYPES[ex.type].fields;
 
@@ -599,8 +678,9 @@ function viewLog(exId, logId) {
   return `
     <header class="top">
       <button class="icon-btn" data-action="back" data-fallback="/ex/${ex.id}" aria-label="Zurück">${I.back}</button>
-      <h1 class="sm">${esc(ex.name)}<span class="sub">${log ? 'Eintrag bearbeiten' : esc(targetText(ex) || TYPES[ex.type].label)}</span></h1>
+      <h1 class="sm">${esc(ex.name)}<span class="sub">${logId || !both() ? who + ' · ' : ''}${log ? 'Eintrag bearbeiten' : esc(targetText(ex) || TYPES[ex.type].label)}</span></h1>
     </header>
+    ${logId ? '' : personSeg(p => savedFor(ex.id, p))}
     ${lastBox}${suggest}
     <div class="seg"><button class="${form.mode === 'quick' ? 'on' : ''}" data-action="mode" data-v="quick">Schnell</button><button class="${form.mode === 'sets' ? 'on' : ''}" data-action="mode" data-v="sets">Satz für Satz</button></div>
     <div id="editor">${editor}</div>
@@ -610,7 +690,7 @@ function viewLog(exId, logId) {
       <div class="field"><label for="f-date">Datum</label><input type="date" id="f-date" value="${esc(form.date)}" max="${today()}"></div>
       <div class="field"><label for="f-note">Notiz</label><input type="text" id="f-note" value="${esc(form.note)}" placeholder="z. B. Band grün"></div>
     </div>
-    <button class="btn primary block" data-action="save-log" style="min-height:56px;font-size:16px">${I.check}Speichern</button>
+    <button class="btn primary block" data-action="save-log" style="min-height:56px;font-size:16px">${I.check}${next ? `Speichern · weiter zu ${next}` : 'Speichern'}</button>
     ${log ? `<button class="btn block danger" data-action="delete-log" style="margin-top:10px">${I.trash}Eintrag löschen</button>` : ''}`;
 }
 
@@ -621,12 +701,13 @@ function syncFormInputs() {
 }
 
 /* ================= Ansicht: Training ================= */
-function doneLog(id) {
+function doneLog(id, who = curWho()) {
   const w = db.workout;
   if (!w) return null;
-  return db.logs.filter(l => l.exId === id && l.date === w.date && l.ts >= w.startedAt).sort((a, b) => b.ts - a.ts)[0] || null;
+  return db.logs.filter(l => l.exId === id && l.who === who && l.date === w.date && l.ts >= w.startedAt).sort((a, b) => b.ts - a.ts)[0] || null;
 }
-const doneInWorkout = id => !!doneLog(id);
+const doneInWorkout = id => db.people.every(p => doneLog(id, p));
+const inWorkout = id => !!db.workout && db.workout.exIds.includes(id);
 
 function viewTraining() {
   const w = db.workout;
@@ -637,14 +718,19 @@ function viewTraining() {
     const started = new Date(w.startedAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
     return `
       <header class="top"><h1>${esc(w.name || 'Training')}<span class="sub">Gestartet um ${started} Uhr · ${done} von ${w.exIds.length} erledigt</span></h1></header>
-      <div style="height:6px;background:var(--line);border-radius:9px;overflow:hidden;margin:-4px 0 16px"><div style="height:100%;width:${pct}%;background:var(--accent);border-radius:9px;transition:width .3s"></div></div>
+      ${whoBar()}
+      <div style="height:6px;background:var(--line);border-radius:9px;overflow:hidden;margin:0 0 16px"><div style="height:100%;width:${pct}%;background:var(--accent);border-radius:9px;transition:width .3s"></div></div>
       <div class="list">${w.exIds.map((id, i) => {
-        const ex = exById(id), dl = doneLog(id), last = lastLog(id);
-        return `<a class="row" href="#/log/${id}${dl ? '/' + dl.id : ''}">
-          <span class="row-ic ${dl ? 'done' : ''}">${dl ? I.check : i + 1}</span>
+        const ex = exById(id), all = doneInWorkout(id);
+        return `<a class="row" href="#/log/${id}">
+          <span class="row-ic ${all ? 'done' : ''}">${all ? I.check : i + 1}</span>
           <div class="grow"><div class="ttl">${esc(ex.name)}</div>
-            <div class="meta num">${dl ? esc(logSummary(ex, dl)) : last ? 'Zuletzt: ' + esc(logSummary(ex, last)) : esc(targetText(ex) || 'Noch kein Eintrag')}</div></div>
-          <span class="chev">${dl ? I.edit : I.chev}</span></a>`;
+            ${db.people.map(p => {
+              const dl = doneLog(id, p), last = lastLog(id, p);
+              const txt = dl ? logSummary(ex, dl) : last ? 'Zuletzt: ' + logSummary(ex, last) : targetText(ex) || 'Noch kein Eintrag';
+              return `<div class="meta num">${both() ? `<b class="${dl ? 'ok' : ''}">${dl ? '✓ ' : ''}${p}</b> · ` : ''}${esc(txt)}</div>`;
+            }).join('')}</div>
+          <span class="chev">${all ? I.edit : I.chev}</span></a>`;
       }).join('') || '<div class="row"><span class="muted small">Keine Übungen ausgewählt.</span></div>'}</div>
       <button class="btn block soft" data-action="pick" data-mode="add">${I.plus}Übung hinzufügen</button>
       <button class="btn block primary" data-action="finish-workout" style="margin-top:10px;min-height:56px">${I.check}Training beenden</button>
@@ -653,11 +739,12 @@ function viewTraining() {
 
   const tpl = db.templates;
   const byDate = {};
-  db.logs.forEach(l => { (byDate[l.date] = byDate[l.date] || []).push(l); });
+  db.logs.filter(l => db.people.includes(l.who)).forEach(l => { (byDate[l.date] = byDate[l.date] || []).push(l); });
   const dates = Object.keys(byDate).sort().reverse().slice(0, 12);
 
   return `
     <header class="top"><h1>Training</h1></header>
+    ${whoBar()}
     <p class="section-title" style="display:flex;align-items:center;justify-content:space-between;margin-top:4px">Meine Trainingstage
       <button class="btn sm soft" data-action="pick" data-mode="tpl">${I.plus}Neuer Tag</button></p>
     ${tpl.length ? `<div class="list">${tpl.map(t => {
@@ -672,7 +759,7 @@ function viewTraining() {
     <button class="btn block" data-action="pick" data-mode="new" style="margin-top:4px">${I.play}Spontanes Training ohne Plan</button>
     ${dates.length ? `<p class="section-title">Letzte Trainingstage</p><div class="list">${dates.map(d => {
       const exs = [...new Set(byDate[d].map(l => l.exId))].map(exById).filter(Boolean);
-      return `<div class="row"><span class="row-ic">${parseISO(d).getDate()}</span><div class="grow"><div class="ttl">${esc(fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><div class="meta">${esc(exs.map(e => e.name).join(', '))}</div></div></div>`;
+      return `<div class="row"><span class="row-ic">${parseISO(d).getDate()}</span><div class="grow"><div class="ttl">${esc(fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><div class="meta">${both() ? `<b>${PEOPLE.filter(p => byDate[d].some(l => l.who === p)).join(' & ')}</b> · ` : ''}${esc(exs.map(e => e.name).join(', '))}</div></div></div>`;
     }).join('')}</div>` : ''}`;
 }
 
@@ -741,22 +828,26 @@ function startWorkout(exIds, name, templateId) {
 
 function finishSheet() {
   const w = db.workout;
-  const logs = db.logs.filter(l => l.date === w.date && l.ts >= w.startedAt);
   const mins = Math.max(1, Math.round((Date.now() - w.startedAt) / 60000));
+  return `<h2>Stark gemacht!</h2>
+    ${db.people.map(p => finishPart(w, p, mins)).join('')}
+    ${!w.templateId && w.exIds.length ? `<div class="field"><label for="fin-name">Als Trainingstag speichern (optional)</label><input type="text" id="fin-name" value="${esc(w.name || '')}" placeholder="Name, z. B. Freitag Gym"></div>` : ''}
+    <button class="btn primary block" data-action="finish-confirm" style="min-height:54px">Training abschließen</button>
+    <button class="btn block" data-action="close-sheet" style="margin-top:10px">Weiter trainieren</button>`;
+}
+function finishPart(w, who, mins) {
+  const logs = db.logs.filter(l => l.who === who && l.date === w.date && l.ts >= w.startedAt);
   const sets = sumOf(logs, l => l.sets.length);
   const vol = sumOf(logs, l => { const ex = exById(l.exId); return ex && ex.type === 'kg' ? sumOf(l.sets, s => s.kg * s.reps) : 0; });
-  const prs = logs.filter(l => { const ex = exById(l.exId); if (!ex) return false; const all = logsOf(ex.id); const f = prFlags(ex, all); return f[all.findIndex(x => x.id === l.id)]; }).map(l => exById(l.exId).name);
-  return `<h2>Stark gemacht!</h2>
+  const prs = logs.filter(l => { const ex = exById(l.exId); if (!ex) return false; const all = logsOf(ex.id, who); const f = prFlags(ex, all); return f[all.findIndex(x => x.id === l.id)]; }).map(l => exById(l.exId).name);
+  return `${both() ? `<p class="section-title" style="margin-top:0">${who}</p>` : ''}
     <div class="sum-grid">
       <div><b class="num">${new Set(logs.map(l => l.exId)).size}</b><span>Übungen</span></div>
       <div><b class="num">${sets}</b><span>Sätze</span></div>
       <div><b class="num">${mins} Min</b><span>Dauer</span></div>
       ${vol > 0 ? `<div><b class="num">${fmtN(Math.round(vol))} kg</b><span>bewegtes Gewicht</span></div>` : `<div><b class="num">${sumOf(logs, l => sumOf(l.sets, s => s.reps || 0))}</b><span>Wiederholungen</span></div>`}
     </div>
-    ${prs.length ? `<div class="suggest" style="background:#FBF3DA;color:#7A5B00"><span style="color:var(--gold)">${I.crown.replace('<svg', '<svg width="22" height="22" style="fill:none;stroke:currentColor;stroke-width:1.8"')}</span><div class="grow"><b>Neue Rekorde</b><br><span class="small">${esc(prs.join(', '))}</span></div></div>` : ''}
-    ${!w.templateId && w.exIds.length ? `<div class="field"><label for="fin-name">Als Trainingstag speichern (optional)</label><input type="text" id="fin-name" value="${esc(w.name || '')}" placeholder="Name, z. B. Freitag Gym"></div>` : ''}
-    <button class="btn primary block" data-action="finish-confirm" style="min-height:54px">Training abschließen</button>
-    <button class="btn block" data-action="close-sheet" style="margin-top:10px">Weiter trainieren</button>`;
+    ${prs.length ? `<div class="suggest" style="background:#FBF3DA;color:#7A5B00"><span style="color:var(--gold)">${I.crown.replace('<svg', '<svg width="22" height="22" style="fill:none;stroke:currentColor;stroke-width:1.8"')}</span><div class="grow"><b>Neue Rekorde</b><br><span class="small">${esc(prs.join(', '))}</span></div></div>` : ''}`;
 }
 
 /* ================= Ansicht: Übungspool ================= */
@@ -863,13 +954,13 @@ function viewNeuro() {
   return `<header class="top"><h1>Neuro<span class="sub">nach Lars Lienhard · Test – Übung – Retest</span></h1></header>
     ${phase}
     <div class="seg">${tabs.map(([k, l]) => `<button class="${ui.neuroTab === k ? 'on' : ''}" data-action="neuro-tab" data-v="${k}">${l}</button>`).join('')}</div>
-    ${body}`;
+    ${personSeg()}${body}`;
 }
 const VCLS = { '+': 'plus', '0': 'zero', '-': 'minus' };
 const VTXT = { '+': '+', '0': '0', '-': '–' };
 
 function neuroLog() {
-  const items = [...db.neuro].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.ts - a.ts);
+  const items = db.neuro.filter(n => n.who === curWho()).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.ts - a.ts);
   return `<button class="btn primary block" data-action="neuro-new" style="margin-bottom:12px;min-height:52px">${I.plus}Neuer Protokoll-Eintrag</button>
     ${items.length ? `<div class="list">${items.map(n => `<button class="row" data-action="neuro-edit" data-id="${n.id}">
         <span class="vbadge ${VCLS[n.verdict]}">${VTXT[n.verdict]}</span>
@@ -881,7 +972,7 @@ function neuroLog() {
 
 function neuroStats() {
   const map = {};
-  db.neuro.forEach(n => {
+  db.neuro.filter(n => n.who === curWho()).forEach(n => {
     const k = n.exercise.trim();
     if (!k) return;
     const s = map[k] = map[k] || { name: k, system: n.system, page: n.page, plus: 0, zero: 0, minus: 0, dates: new Set() };
@@ -902,7 +993,7 @@ function neuroStatus(s) {
 function neuroTop() {
   const stats = neuroStats();
   if (!stats.length) return `<div class="card"><p class="small muted" style="margin:0">Sobald du Übungen im Protokoll bewertet hast, erscheinen sie hier. Regel aus deinem Plan: <b>an zwei Tagen ein +, nie ein –</b> → Top-Liste.</p></div>`;
-  const pinned = stats.filter(s => db.top[s.name]);
+  const pinned = stats.filter(s => db.top[topKey(s.name)]);
   const routine = { Propriozeption: '2–3 Min', Gleichgewicht: '2 Min', Augen: '2 Min', Kraft: 'ab Phase 3' };
   const mine = pinned.length ? `<div class="card" style="border-color:var(--accent)"><h2>Meine Top-Liste</h2>
       ${NEURO_SYSTEMS.map(sys => { const p = pinned.filter(s => s.system === sys); return p.length ? `<div style="margin-bottom:8px"><div class="tiny muted" style="font-weight:700">${esc(sys)} · ${routine[sys]}</div>${p.map(s => `<div style="font-weight:600">${esc(s.name)}${s.page ? ` <span class="small muted">(${esc(s.page)})</span>` : ''}</div>`).join('')}</div>` : ''; }).join('')}
@@ -912,14 +1003,14 @@ function neuroTop() {
       const list = stats.filter(s => s.system === sys).sort((a, b) => (b.dates.size - b.minus * 5) - (a.dates.size - a.minus * 5));
       if (!list.length) return '';
       return `<p class="section-title">${esc(sys)}</p><div class="list">${list.map(s => { const st = neuroStatus(s); return `<div class="row">
-          <button class="star ${db.top[s.name] ? 'on' : ''}" data-action="neuro-pin" data-name="${esc(s.name)}" aria-label="In Top-Liste">${I.star}</button>
+          <button class="star ${db.top[topKey(s.name)] ? 'on' : ''}" data-action="neuro-pin" data-name="${esc(s.name)}" aria-label="In Top-Liste">${I.star}</button>
           <div class="grow"><div class="ttl">${esc(s.name)}</div><div class="meta">${s.plus}× + · ${s.zero}× 0 · ${s.minus}× –</div></div>
           <span class="pill ${st.cls}">${st.txt}</span></div>`; }).join('')}</div>`;
     }).join('')}`;
 }
 
 function neuroTests() {
-  const t = [...db.tests].sort((a, b) => a.date < b.date ? -1 : 1);
+  const t = db.tests.filter(x => x.who === curWho()).sort((a, b) => a.date < b.date ? -1 : 1);
   const first = t[0];
   const delta = (v, f, higherBetter) => {
     if (!first || v === '' || v == null || first[f] === '' || first[f] == null || first === undefined) return '';
@@ -952,7 +1043,7 @@ function neuroLex() {
 
 function neuroSheet(n) {
   const e = n || { date: today(), system: 'Propriozeption', exercise: '', page: '', test: '', before: '', after: '', verdict: '' };
-  return `<h2>${n ? 'Eintrag bearbeiten' : 'Protokoll-Eintrag'}</h2>
+  return `<h2>${n ? 'Eintrag bearbeiten' : 'Protokoll-Eintrag'} · ${curWho()}</h2>
     <div class="two">
       <div class="field"><label for="n-date">Datum</label><input type="date" id="n-date" value="${esc(e.date)}"></div>
       <div class="field"><label for="n-sys">System</label><select id="n-sys">${NEURO_SYSTEMS.map(s => `<option ${s === e.system ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
@@ -977,7 +1068,7 @@ function neuroSheet(n) {
 
 function testSheet(t) {
   const e = t || { date: today(), vorbeuge: '', einL: '', einR: '', rotation: '', kraft: '', note: '' };
-  return `<h2>${t ? 'Test bearbeiten' : 'Test-Batterie'}</h2>
+  return `<h2>${t ? 'Test bearbeiten' : 'Test-Batterie'} · ${curWho()}</h2>
     <div class="field"><label for="t-date">Datum</label><input type="date" id="t-date" value="${esc(e.date)}"></div>
     <div class="field"><label for="t-vb">Rumpfvorbeuge: Fingerspitzen–Boden (cm)</label><input type="number" id="t-vb" inputmode="decimal" value="${esc(e.vorbeuge)}" placeholder="0 = Boden berührt"></div>
     <div class="two">
@@ -1009,10 +1100,10 @@ function settingsSheet() {
     <p class="section-title">App</p>
     ${deferredInstall && !isStandalone() ? `<button class="btn primary block" data-action="install">${I.phone}Als App installieren</button>` :
       isStandalone() ? '<p class="small muted" style="margin:0">Kraft ist als App installiert.</p>' :
-      '<p class="small muted" style="margin:0;line-height:1.5">In Chrome: Menü ⋮ → „Zum Startbildschirm hinzufügen“ bzw. „App installieren“.</p>'}
+      '<p class="small muted" style="margin:0;line-height:1.5">In Firefox: Menü ⋮ → „Installieren“ oder „Zum Startbildschirm hinzufügen“.</p>'}
     <p class="tiny muted" id="persist-info" style="margin:8px 0 0"></p>
     <p class="section-title">Daten</p>
-    <p class="small muted" style="margin:0 0 10px">${db.exercises.length} Übungen · ${db.logs.length} Einträge · ${db.neuro.length} Neuro-Einträge</p>
+    <p class="small muted" style="margin:0 0 10px">${db.exercises.length} Übungen · ${PEOPLE.map(p => `${p}: ${db.logs.filter(l => l.who === p).length} Einträge, ${db.neuro.filter(l => l.who === p).length} Neuro`).join(' · ')}<br>Alles liegt im Firefox- bzw. Browser-Speicher dieses Handys. Nichts wird ins Internet übertragen.</p>
     <button class="btn block danger" data-action="wipe">${I.trash}Alle Daten löschen</button>
     <p class="tiny muted" style="text-align:center;margin:18px 0 0">Kraft ${APP_VERSION}</p>`;
 }
@@ -1038,6 +1129,33 @@ const A = {
     deferredInstall = null;
     if (sheetOpen) await closeSheet();
     rerender();
+  },
+  'hide-install': () => { db.settings.hideInstall = true; save(); rerender(); },
+
+  /* Personen */
+  who: t => {
+    const p = t.dataset.v, on = db.people.includes(p);
+    if (on && !both()) { toast('Mindestens ein Häkchen muss gesetzt sein'); return; }
+    db.people = PEOPLE.filter(x => x === p ? !on : db.people.includes(x));
+    save(); rerender();
+  },
+  person: t => { if (form) syncFormInputs(); ui.who = t.dataset.v; rerender(); },
+  'gate-who': t => {
+    const p = t.dataset.v, g = ui.gate;
+    g.people = PEOPLE.filter(x => x === p ? !g.people.includes(p) : g.people.includes(x));
+    rerender();
+  },
+  'gate-owner': t => { ui.gate.owner = t.dataset.v; rerender(); },
+  'gate-done': () => {
+    const g = ui.gate;
+    if (!g.people.length) { toast('Setze mindestens ein Häkchen'); return; }
+    if (needsOwner()) {
+      if (!g.owner) { toast('Wem gehören die bisherigen Einträge?'); return; }
+      [...db.logs, ...db.neuro, ...db.tests].forEach(x => { if (!x.who) x.who = g.owner; });
+      Object.keys(db.top).filter(k => !topOwned(k)).forEach(k => { db.top[`${g.owner}|${k}`] = db.top[k]; delete db.top[k]; });
+    }
+    db.people = g.people; ui.gate = null;
+    save(); startPass(); render(false);
   },
   'home-cat': t => { ui.homeCat = t.dataset.v; rerender(); },
 
@@ -1074,7 +1192,7 @@ const A = {
   'delete-exercise': async t => {
     const ex = exById(t.dataset.id);
     const n = db.logs.filter(l => l.exId === ex.id).length;
-    if (!confirm(n ? `„${ex.name}“ und ${n} Einträge endgültig löschen?` : `„${ex.name}“ entfernen?`)) return;
+    if (!confirm(n ? `„${ex.name}“ und ${n} Einträge (Daniel und Martin) endgültig löschen?` : `„${ex.name}“ entfernen?`)) return;
     db.exercises = db.exercises.filter(e => e.id !== ex.id);
     db.logs = db.logs.filter(l => l.exId !== ex.id);
     db.templates.forEach(tp => { tp.exIds = tp.exIds.filter(i => i !== ex.id); });
@@ -1133,7 +1251,7 @@ const A = {
   },
   'save-log': () => {
     syncFormInputs();
-    const ex = exById(form.exId);
+    const ex = exById(form.exId), who = form.who;
     let sets = form.mode === 'quick' ? Array.from({ length: form.n }, () => ({ ...form.sets[0] })) : form.sets.map(s => ({ ...s }));
     sets = sets.map(s => cleanSet(ex, s));
     const valid = s => ex.type === 'time' ? s.sec > 0 : ex.type === 'cardio' ? (s.m > 0 || s.sec > 0) : ex.type === 'carry' ? (s.kg > 0 || s.m > 0) : s.reps > 0;
@@ -1145,15 +1263,22 @@ const A = {
       log = db.logs.find(l => l.id === form.logId);
       Object.assign(log, { sets, rpe: form.rpe, note: form.note.trim(), date: form.date });
     } else {
-      log = { id: uid(), exId: ex.id, date: form.date || today(), ts: Date.now(), sets, rpe: form.rpe, note: form.note.trim() };
+      log = { id: uid(), who, exId: ex.id, date: form.date || today(), ts: Date.now(), sets, rpe: form.rpe, note: form.note.trim() };
       db.logs.push(log);
     }
     save();
-    const all = logsOf(ex.id);
+    const all = logsOf(ex.id, who);
     const isPR = prFlags(ex, all)[all.findIndex(l => l.id === log.id)];
-    if (isPR && !editing) { celebrate(); toast(`Neuer Rekord: ${ex.name}!`, 'crown'); }
-    else toast(editing ? 'Eintrag aktualisiert' : 'Gespeichert', 'check');
+    if (isPR && !editing) { celebrate(); toast(both() ? `Neuer Rekord für ${who}!` : `Neuer Rekord: ${ex.name}!`, 'crown'); }
+    else toast((both() ? who + ': ' : '') + (editing ? 'Eintrag aktualisiert' : 'Gespeichert'), 'check');
+    delete drafts[form.key];
     form = null;
+    if (!routeParts()[2]) {
+      pass.done.add(who);
+      const next = nextPerson(ex.id, who);
+      if (next) { pass.date = log.date; ui.who = next; render(false); return; }
+      ui.who = pass.first;
+    }
     goBack(db.workout && db.workout.exIds.includes(ex.id) ? '/training' : '/ex/' + ex.id);
   },
   'delete-log': () => {
@@ -1260,7 +1385,7 @@ const A = {
     if (!exercise) { err.textContent = 'Welche Übung hast du getestet?'; err.hidden = false; return; }
     if (!v) { err.textContent = 'Wähle ein Urteil: +, 0 oder –.'; err.hidden = false; return; }
     const id = t.dataset.id;
-    const n = id ? db.neuro.find(x => x.id === id) : { id: uid(), ts: Date.now() };
+    const n = id ? db.neuro.find(x => x.id === id) : { id: uid(), who: curWho(), ts: Date.now() };
     Object.assign(n, {
       date: $('#n-date').value || today(), system: $('#n-sys').value, exercise, page: $('#n-page').value.trim(),
       test: $('#n-test').value, before: $('#n-before').value.trim(), after: $('#n-after').value.trim(), verdict: v.dataset.v,
@@ -1274,7 +1399,7 @@ const A = {
     save(); await closeSheet(); rerender();
   },
   'neuro-pin': t => {
-    const k = t.dataset.name;
+    const k = topKey(t.dataset.name);
     if (db.top[k]) delete db.top[k]; else db.top[k] = true;
     save(); rerender();
   },
@@ -1282,7 +1407,7 @@ const A = {
   'test-edit': t => openSheet(testSheet(db.tests.find(x => x.id === t.dataset.id))),
   'test-save': async t => {
     const id = t.dataset.id;
-    const x = id ? db.tests.find(y => y.id === id) : { id: uid() };
+    const x = id ? db.tests.find(y => y.id === id) : { id: uid(), who: curWho() };
     const numOrEmpty = sel => { const v = $(sel).value.trim(); return v === '' ? '' : parseNum(v); };
     Object.assign(x, {
       date: $('#t-date').value || today(), vorbeuge: numOrEmpty('#t-vb'), einL: numOrEmpty('#t-l'), einR: numOrEmpty('#t-r'),
@@ -1370,8 +1495,7 @@ document.addEventListener('change', e => {
         const d = p && p.data ? p.data : p;
         if (!d || d.v !== 1 || !Array.isArray(d.exercises) || !Array.isArray(d.logs)) throw new Error('format');
         if (!confirm(`Backup vom ${p.exported ? new Date(p.exported).toLocaleDateString('de-DE') : '?'} laden? Es ersetzt alle aktuellen Daten (${d.exercises.length} Übungen, ${d.logs.length} Einträge).`)) return;
-        const f = freshDB();
-        db = Object.assign(f, d, { settings: Object.assign(f.settings, d.settings || {}) });
+        db = normalizeDB(d);
         save();
         await closeSheet();
         toast('Backup geladen', 'check');
@@ -1395,4 +1519,5 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
 }
 currentRoute = location.hash;
+startPass();
 render(false);
