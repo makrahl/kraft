@@ -12,7 +12,7 @@ Trainingslogbuch fürs Handy: Übungen als Kacheln, Gewicht und Wiederholungen p
 
 ## Daten
 
-Alle Daten liegen **nur auf dem eigenen Handy** (localStorage). Jeder Eintrag gehört Daniel oder Martin; die Häkchen „Wer trainiert?“ legen fest, für wen eingetragen und angezeigt wird. Zwischen zwei Handys wird nichts abgeglichen.
+Alle Daten liegen **nur auf dem eigenen Handy** (localStorage). Jeder Eintrag gehört Daniel oder Martin; die Häkchen „Wer trainiert?“ legen fest, für wen eingetragen und angezeigt wird. Über **Senden** (Link in einer Nachricht oder Datei) und **Empfangen** kommen Einträge auf das andere Handy; dort werden sie ergänzt, nicht überschrieben.
 Über das Regler-Symbol oben rechts → **Backup speichern/teilen** und **Backup laden** (z. B. bei Handywechsel).
 
 ## Aufbau

@@ -2,7 +2,7 @@
 /* Kraft – Trainingslogbuch. Alle Daten bleiben lokal auf dem Gerät (localStorage). */
 
 const KEY = 'kraft.v1';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const PEOPLE = ['Daniel', 'Martin'];
 
 /* ================= Icons ================= */
@@ -66,7 +66,7 @@ const secLabel = s => s < 60 ? `${s} s` : (s % 60 === 0 ? `${s / 60} Min` : fmtS
 
 /* ================= Daten ================= */
 function freshDB() {
-  return { v: 1, people: [], exercises: [], logs: [], templates: [], workout: null, neuro: [], tests: [], top: {}, settings: { planStart: '', lastBackup: '' } };
+  return { v: 1, people: [], exercises: [], logs: [], templates: [], workout: null, neuro: [], tests: [], top: {}, gone: {}, settings: { planStart: '', lastBackup: '', lastSent: 0 } };
 }
 function normalizeDB(d) {
   const f = freshDB();
@@ -74,9 +74,11 @@ function normalizeDB(d) {
   n.people = PEOPLE.filter(p => (n.people || []).includes(p));
   return n;
 }
+let raw = null;   // zuletzt bekannter Speicherstand
 function loadDB() {
   try {
-    const d = JSON.parse(localStorage.getItem(KEY));
+    raw = localStorage.getItem(KEY);
+    const d = JSON.parse(raw);
     if (d && d.v === 1) return normalizeDB(d);
   } catch (e) { /* ignore */ }
   return freshDB();
@@ -84,7 +86,7 @@ function loadDB() {
 let db = loadDB();
 let persistAsked = false;
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  try { const s = JSON.stringify(db); localStorage.setItem(KEY, s); raw = s; }
   catch (e) { toast('Speichern fehlgeschlagen – bitte Backup machen'); }
   if (!persistAsked && navigator.storage && navigator.storage.persist) {
     persistAsked = true;
@@ -392,6 +394,11 @@ function render(keepScroll) {
   let html = '', tab = 'home';
   const gate = !db.people.length || needsOwner();
   document.body.classList.toggle('gate', gate);
+  if (p === 'empfang') {
+    if (a) { openInbox(a, true); return; }
+    if (!inbox) { location.replace('#/'); return; }
+    view().innerHTML = viewInbox(); window.scrollTo(0, 0); return;
+  }
   if (gate) { view().innerHTML = viewWho(); window.scrollTo(0, 0); return; }
   switch (p || '') {
     case '': html = viewHome(); tab = 'home'; break;
@@ -509,13 +516,14 @@ function viewHome() {
         <svg class="ic" viewBox="0 0 24 24" style="width:26px;height:26px"><path d="M12 5v14M5 12h14"/></svg>
         <span style="font-weight:700;font-size:14px;margin-top:6px">Übung hinzufügen</span></a>
     </div>`;
+  const share = shareCard();
 
   return `
     <header class="top">
       <div style="flex:1"><p class="brand">Kraft</p><h1>Meine Übungen</h1></div>
       <button class="icon-btn" data-action="settings" aria-label="Einstellungen und Backup">${I.gear}</button>
     </header>
-    ${whoBar()}${banners}${start}${body}`;
+    ${whoBar()}${banners}${start}${body}${share}`;
 }
 
 function tileDuo(ex) {
@@ -557,7 +565,9 @@ function tileHTML(ex) {
 function viewExercise(id) {
   const ex = exById(id);
   if (!ex) { location.replace('#/'); return null; }
-  const logs = logsOf(ex.id);
+  const persons = PEOPLE.filter(p => db.people.includes(p) || db.logs.some(l => l.exId === ex.id && l.who === p));
+  const who = persons.includes(ui.see) ? ui.see : curWho();
+  const logs = logsOf(ex.id, who);
   const last = logs[logs.length - 1];
   const flags = prFlags(ex, logs);
   const ms = metricsFor(ex).filter(m => !m.any || logs.some(l => m.fn(l) !== 0));
@@ -606,8 +616,8 @@ function viewExercise(id) {
       <h1 class="sm">${esc(ex.name)}<span class="sub">${esc(ex.cat)} · ${esc(TYPES[ex.type].label)}</span></h1>
       <button class="icon-btn" data-action="edit-exercise" data-id="${ex.id}" aria-label="Übung bearbeiten">${I.edit}</button>
     </header>
-    ${personSeg()}${hero}
-    <a class="btn primary block" href="#/log/${ex.id}" style="margin-bottom:12px">${I.plus}Eintrag für heute</a>
+    ${persons.length > 1 ? `<div class="seg" role="group" aria-label="Person">${persons.map(p => `<button class="${p === who ? 'on' : ''}" aria-pressed="${p === who}" data-action="see" data-v="${p}">${p}</button>`).join('')}</div>` : ''}${hero}
+    ${db.people.includes(who) ? `<a class="btn primary block" href="#/log/${ex.id}" style="margin-bottom:12px">${I.plus}Eintrag für heute</a>` : ''}
     ${chart}${records}${info}${hist}`;
 }
 
@@ -739,7 +749,7 @@ function viewTraining() {
 
   const tpl = db.templates;
   const byDate = {};
-  db.logs.filter(l => db.people.includes(l.who)).forEach(l => { (byDate[l.date] = byDate[l.date] || []).push(l); });
+  db.logs.forEach(l => { (byDate[l.date] = byDate[l.date] || []).push(l); });
   const dates = Object.keys(byDate).sort().reverse().slice(0, 12);
 
   return `
@@ -758,8 +768,8 @@ function viewTraining() {
       <p class="small muted" style="margin:4px 0 0">Gib ihm einen Namen, z. B. „Push-Tag“ oder „Montag Gym“, und wähle die Übungen in deiner Reihenfolge. Danach startest du ihn mit einem Tipp.</p></button>`}
     <button class="btn block" data-action="pick" data-mode="new" style="margin-top:4px">${I.play}Spontanes Training ohne Plan</button>
     ${dates.length ? `<p class="section-title">Letzte Trainingstage</p><div class="list">${dates.map(d => {
-      const exs = [...new Set(byDate[d].map(l => l.exId))].map(exById).filter(Boolean);
-      return `<div class="row"><span class="row-ic">${parseISO(d).getDate()}</span><div class="grow"><div class="ttl">${esc(fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><div class="meta">${both() ? `<b>${PEOPLE.filter(p => byDate[d].some(l => l.who === p)).join(' & ')}</b> · ` : ''}${esc(exs.map(e => e.name).join(', '))}</div></div></div>`;
+      const names = p => [...new Set(byDate[d].filter(l => l.who === p).map(l => l.exId))].map(exById).filter(Boolean).map(e => e.name).join(', ');
+      return `<div class="row"><span class="row-ic">${parseISO(d).getDate()}</span><div class="grow"><div class="ttl">${esc(fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' }))}</div>${PEOPLE.filter(names).map(p => `<div class="meta"><b>${p}</b> · ${esc(names(p))}</div>`).join('')}</div></div>`;
     }).join('')}</div>` : ''}`;
 }
 
@@ -1082,6 +1092,181 @@ function testSheet(t) {
     ${t ? `<button class="btn block danger" data-action="test-delete" data-id="${t.id}" style="margin-top:10px">${I.trash}Test löschen</button>` : ''}`;
 }
 
+/* ================= Austausch zwischen den Handys =================
+   Einträge reisen als Link/Text („k1.…“ = komprimiert, „k0.…“ = roh) oder als Datei. Zusammengeführt wird über die id:
+   neuere Fassung (upd) gewinnt, rx = vom anderen Handy empfangen, db.gone = gelöschte Einträge. */
+const updOf = x => x.upd || x.ts || 1;
+function bury(x) { if (x.rx || !(x.ts > (db.settings.lastSent || 0))) db.gone[x.id] = { ts: Date.now() }; }
+
+function outgoing(all) {
+  const since = db.settings.lastSent || 0;
+  const want = x => all || (!x.rx && updOf(x) > since);
+  const logs = db.logs.filter(l => want(l) && exById(l.exId)), neuro = db.neuro.filter(want), tests = db.tests.filter(want);
+  const gone = Object.entries(db.gone).filter(([, g]) => all || (!g.rx && g.ts > since)).map(([id, g]) => [id, g.ts]);
+  return { logs, neuro, tests, gone, n: logs.length + neuro.length + tests.length + gone.length };
+}
+function buildPayload(o) {
+  const ids = [...new Set(o.logs.map(l => l.exId))];
+  const strip = ({ rx, ...x }) => x;
+  return {
+    k: 1, at: Date.now(),
+    ex: ids.map(id => { const e = exById(id); return { id, poolId: e.poolId, name: e.name, cat: e.cat, type: e.type, step: e.step, side: e.side || undefined }; }),
+    logs: o.logs.map(l => ({ ...strip(l), exId: ids.indexOf(l.exId) })), neuro: o.neuro.map(strip), tests: o.tests.map(strip), gone: o.gone,
+  };
+}
+const pipeBytes = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+async function encodePayload(p) {
+  let bytes = new TextEncoder().encode(JSON.stringify(p)), tag = 'k0.';
+  if (window.CompressionStream) { bytes = await pipeBytes(bytes, new CompressionStream('deflate-raw')); tag = 'k1.'; }
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return tag + btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function decodePayload(text) {
+  const t = String(text);
+  if (/^\s*\{/.test(t)) return cleanPayload(JSON.parse(t));
+  const m = t.match(/k([01])\.([A-Za-z0-9_-]{20,})/);
+  if (!m) throw new Error('format');
+  let bytes = Uint8Array.from(atob(m[2].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  if (m[1] === '1') bytes = await pipeBytes(bytes, new DecompressionStream('deflate-raw'));
+  return cleanPayload(JSON.parse(new TextDecoder().decode(bytes)));
+}
+
+/* Empfangene Daten kommen von außen: nur bekannte Felder in gültiger Form übernehmen */
+function cleanPayload(p) {
+  if (!p || p.k !== 1 || !Array.isArray(p.logs)) throw new Error('format');
+  const arr = x => Array.isArray(x) ? x.filter(Boolean) : [];
+  const okId = s => typeof s === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(s);
+  const okBase = x => okId(x.id) && PEOPLE.includes(x.who) && /^\d{4}-\d{2}-\d{2}$/.test(x.date);
+  const str = (s, n = 200) => String(s ?? '').slice(0, n);
+  const num = v => Number.isFinite(Number(v)) ? Number(v) : 0;
+  const numOr = v => v === '' || v == null ? '' : num(v);
+  const base = x => ({ id: x.id, who: x.who, date: x.date, ts: num(x.ts) || num(x.upd) || 1, upd: num(x.upd) || num(x.ts) || 1 });
+  const ex = (Array.isArray(p.ex) ? p.ex : []).map(e => e && okId(e.id) && Object.keys(TYPES).includes(e.type) ? {
+    id: e.id, poolId: POOL.some(x => x.id === e.poolId) ? e.poolId : null, name: str(e.name, 80).trim() || 'Übung',
+    cat: CATS.includes(e.cat) ? e.cat : 'Sonstiges', type: e.type, step: num(e.step) || 2.5, side: !!e.side,
+  } : null);
+  return {
+    logs: arr(p.logs).filter(l => okBase(l) && ex[l.exId] && Array.isArray(l.sets) && l.sets.length).map(l => ({
+      ...base(l), ex: ex[l.exId], sets: l.sets.slice(0, 30).filter(Boolean).map(s => cleanSet(ex[l.exId], s)), rpe: num(l.rpe) || null, note: str(l.note),
+    })),
+    neuro: arr(p.neuro).filter(n => okBase(n) && ['+', '0', '-'].includes(n.verdict) && NEURO_SYSTEMS.includes(n.system)).map(n => ({
+      ...base(n), system: n.system, exercise: str(n.exercise, 80), page: str(n.page, 40), test: str(n.test, 80), before: str(n.before, 60), after: str(n.after, 60), verdict: n.verdict,
+    })),
+    tests: arr(p.tests).filter(okBase).map(t => ({
+      ...base(t), vorbeuge: numOr(t.vorbeuge), einL: numOr(t.einL), einR: numOr(t.einR), rotation: str(t.rotation, 80), kraft: str(t.kraft, 20), note: str(t.note),
+    })),
+    gone: arr(p.gone).filter(g => okId(g[0])).map(g => [g[0], num(g[1])]),
+  };
+}
+
+const sameExercise = e => {
+  const c = db.exercises.filter(x => x.type === e.type);
+  return c.find(x => x.id === e.id) || (e.poolId && c.find(x => x.poolId === e.poolId)) || c.find(x => x.name.trim().toLowerCase() === e.name.trim().toLowerCase()) || null;
+};
+function mergePlan(p) {
+  const plan = { add: [], upd: [], del: [], dup: 0 };
+  const incoming = new Set(p.logs.map(l => l.id));
+  ['logs', 'neuro', 'tests'].forEach(c => p[c].forEach(x => {
+    const loc = db[c].find(y => y.id === x.id);
+    if (loc) { if (x.upd > updOf(loc)) plan.upd.push([c, x]); return; }
+    const g = db.gone[x.id];
+    if (g && g.ts >= x.upd) return;
+    if (c === 'logs') {   // beide Handys haben dasselbe Training mitgeschrieben
+      const e = sameExercise(x.ex);
+      if (e && db.logs.some(l => !incoming.has(l.id) && l.exId === e.id && l.who === x.who && l.date === x.date && l.sets.length === x.sets.length && l.sets.every((s, i) => sameSet(s, x.sets[i])))) { plan.dup++; return; }
+    }
+    plan.add.push([c, x]);
+  }));
+  p.gone.forEach(([id, ts]) => ['logs', 'neuro', 'tests'].forEach(c => { const loc = db[c].find(y => y.id === id); if (loc && updOf(loc) <= ts) plan.del.push([c, id]); }));
+  return plan;
+}
+function applyMerge(p) {
+  const plan = mergePlan(p);
+  const local = ([c, x]) => {
+    if (c !== 'logs') return { ...x, rx: true };
+    let e = sameExercise(x.ex);
+    if (!e) {
+      const pool = x.ex.poolId && !inMine(x.ex.poolId) && POOL.find(y => y.id === x.ex.poolId);
+      if (pool && pool.type === x.ex.type) e = addFromPool(pool);
+      else { e = { sets: 0, repMin: 0, repMax: 0, secMin: 0, secMax: 0, rpe: '', hint: '', desc: '', createdAt: Date.now(), ...x.ex, poolId: null }; db.exercises.push(e); }
+      e.id = db.exercises.some(y => y !== e && y.id === x.ex.id) ? uid() : x.ex.id;
+      e.step = x.ex.step;
+    }
+    const { ex, ...rest } = x;
+    return { ...rest, exId: e.id, rx: true };
+  };
+  plan.add.forEach(a => db[a[0]].push(local(a)));
+  plan.upd.forEach(a => Object.assign(db[a[0]].find(y => y.id === a[1].id), local(a)));
+  plan.del.forEach(([c, id]) => { db[c] = db[c].filter(y => y.id !== id); });
+  p.gone.forEach(([id, ts]) => { if (!db.gone[id]) db.gone[id] = { ts, rx: true }; });
+  save();
+  return plan;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function shareCard() {
+  const n = outgoing(false).n;
+  return `<div class="card" style="margin-top:14px"><h2>Mit dem anderen Handy teilen</h2>
+    <p class="small muted" style="margin:0">${n ? `<b style="color:var(--accent)">${plural(n, 'neuer Eintrag', 'neue Einträge')}</b> noch nicht gesendet.` : 'Alles gesendet.'}</p>
+    <div class="btn-row"><button class="btn ${n ? 'primary' : 'soft'}" data-action="send">${I.share}Senden</button><button class="btn soft" data-action="receive">${I.download}Empfangen</button></div></div>`;
+}
+let out = null;   // vorbereitete Sendung
+async function openSend(all) {
+  const o = outgoing(all);
+  out = { all, n: o.n };
+  if (o.n) {
+    const p = buildPayload(o);
+    out.at = p.at; out.json = JSON.stringify(p);
+    const code = await encodePayload(p);
+    const cnt = PEOPLE.map(w => [w, [...o.logs, ...o.neuro, ...o.tests].filter(x => x.who === w).length]).filter(x => x[1]).map(([w, n]) => `${w} ${n}`).join(', ');
+    out.info = [cnt, o.gone.length ? `${plural(o.gone.length, 'Löschung', 'Löschungen')}` : ''].filter(Boolean).join(' · ');
+    out.text = `Kraft – neue Einträge (${out.info}). Link antippen und übernehmen:\n${location.origin}${location.pathname.replace(/index\.html$/, '')}#/empfang/${code}`;
+    out.big = out.text.length > 8000;
+  }
+  openSheet(sendSheet());
+}
+function sendSheet() {
+  return `<h2>Einträge senden</h2>
+    <div class="seg"><button class="${out.all ? '' : 'on'}" data-action="send-scope" data-v="new">Neue</button><button class="${out.all ? 'on' : ''}" data-action="send-scope" data-v="all">Alle</button></div>
+    ${!out.n ? `<p class="small muted" style="margin:0 4px 14px">${out.all ? 'Es gibt noch keine Einträge.' : 'Seit dem letzten Senden gibt es nichts Neues. Kam etwas nicht an, sende „Alle“. Doppelt wird dabei nichts.'}</p>` : `
+    <p class="small muted" style="margin:0 4px 14px;line-height:1.5"><b style="color:var(--ink)">${esc(out.info)}</b><br>${out.big ? 'Das ist viel für eine Nachricht. Schick es besser als Datei.' : 'Die Einträge stecken im Link der Nachricht. Schick sie z. B. per Messenger.'}</p>
+    ${navigator.share && !out.big ? `<button class="btn primary block" data-action="send-share" style="min-height:54px">${I.share}Nachricht senden</button>` : ''}
+    <div class="btn-row">${out.big ? '' : '<button class="btn soft" data-action="send-copy">Kopieren</button>'}<button class="btn ${out.big ? 'primary' : 'soft'}" data-action="send-file">${I.download}Als Datei</button></div>`}
+    <button class="btn block" data-action="close-sheet" style="margin-top:10px">${out.n ? 'Später' : 'Schließen'}</button>`;
+}
+async function markSent(msg) { db.settings.lastSent = out.at; save(); await closeSheet(); rerender(); toast(msg, 'check'); }
+
+function receiveSheet() {
+  return `<h2>Einträge empfangen</h2>
+    <p class="small muted" style="margin:0 4px 12px;line-height:1.5">Am einfachsten tippst du den Link in der Nachricht an. Öffnet er sich nicht in Firefox, kopiere die ganze Nachricht und füge sie hier ein.</p>
+    <div class="field"><label for="r-text">Nachricht</label><textarea id="r-text" rows="3" placeholder="Hier einfügen"></textarea></div>
+    <button class="btn primary block" data-action="receive-text" style="min-height:54px">Weiter</button>
+    <button class="btn block soft" data-action="receive-file" style="margin-top:10px">${I.upload}Datei öffnen</button>
+    <input type="file" id="receive-file" accept="application/json,.json" hidden>`;
+}
+let inbox = null;  // geprüfte, noch nicht übernommene Einträge
+async function openInbox(text, replace) {
+  try { inbox = { data: await decodePayload(text) }; } catch (e) { inbox = { error: true }; }
+  if (sheetOpen) await closeSheet();
+  if (replace) location.replace('#/empfang'); else go('/empfang');
+}
+function viewInbox() {
+  const head = '<header class="top"><h1>Einträge empfangen</h1></header>';
+  const home = '<button class="btn block" data-action="inbox-close" style="margin-top:10px">Zur Startseite</button>';
+  if (inbox.error) return `${head}<div class="card"><h2>Das ließ sich nicht lesen</h2><p class="small muted" style="margin:0;line-height:1.5">Vielleicht wurde die Nachricht gekürzt. Lass sie dir noch einmal schicken, am besten als Datei.</p></div>${home}`;
+  const plan = mergePlan(inbox.data), items = [...plan.add, ...plan.upd], n = items.length + plan.del.length;
+  const strange = !db.people.length ? `<div class="banner warn"><div class="grow"><b>Hier gibt es noch keine Kraft-Daten</b>Nutzt du Kraft schon in einem anderen Browser? Dann übernimm hier nichts. Kopiere die Nachricht und füge sie dort unter „Empfangen“ ein.</div></div>` : '';
+  if (!n) return `${head}<div class="card"><h2>Alles schon da</h2><p class="small muted" style="margin:0">Diese Einträge sind auf diesem Handy bereits gespeichert.</p></div>${home}`;
+  const line = ([c, x]) => c === 'logs' ? `${esc(x.ex.name)} · ${esc(logSummary(x.ex, x))}` : c === 'neuro' ? `Neuro: ${esc(x.exercise)} (${VTXT[x.verdict]})` : 'Neuro-Test';
+  const sorted = items.slice().sort((a, b) => a[1].date < b[1].date ? 1 : a[1].date > b[1].date ? -1 : 0);
+  return `${head}${strange}
+    <p class="small muted" style="margin:0 4px 12px">${[plan.add.length && `${plan.add.length} neu`, plan.upd.length && `${plan.upd.length} geändert`, plan.del.length && `${plan.del.length} gelöscht`].filter(Boolean).join(' · ')}. Deine eigenen Einträge bleiben erhalten.</p>
+    ${sorted.length ? `<div class="list">${sorted.slice(0, 20).map(i => `<div class="row"><div class="grow"><div class="ttl">${line(i)}</div><div class="meta"><b>${i[1].who}</b> · ${esc(fmtDate(i[1].date))}</div></div></div>`).join('')}${sorted.length > 20 ? `<div class="row"><span class="small muted">und ${sorted.length - 20} weitere</span></div>` : ''}</div>` : ''}
+    <button class="btn primary block" data-action="inbox-apply" style="min-height:56px">${I.check}Übernehmen</button>
+    <button class="btn block" data-action="inbox-close" style="margin-top:10px">Verwerfen</button>`;
+}
+
 /* ================= Einstellungen & Backup ================= */
 function settingsSheet() {
   const lb = db.settings.lastBackup;
@@ -1103,7 +1288,7 @@ function settingsSheet() {
       '<p class="small muted" style="margin:0;line-height:1.5">In Firefox: Menü ⋮ → „Installieren“ oder „Zum Startbildschirm hinzufügen“.</p>'}
     <p class="tiny muted" id="persist-info" style="margin:8px 0 0"></p>
     <p class="section-title">Daten</p>
-    <p class="small muted" style="margin:0 0 10px">${db.exercises.length} Übungen · ${PEOPLE.map(p => `${p}: ${db.logs.filter(l => l.who === p).length} Einträge, ${db.neuro.filter(l => l.who === p).length} Neuro`).join(' · ')}<br>Alles liegt im Firefox- bzw. Browser-Speicher dieses Handys. Nichts wird ins Internet übertragen.</p>
+    <p class="small muted" style="margin:0 0 10px">${db.exercises.length} Übungen · ${PEOPLE.map(p => `${p}: ${db.logs.filter(l => l.who === p).length} Einträge, ${db.neuro.filter(l => l.who === p).length} Neuro`).join(' · ')}<br>Alles liegt im Firefox- bzw. Browser-Speicher dieses Handys. Übertragen wird nur, was du selbst über „Senden“ verschickst.</p>
     <button class="btn block danger" data-action="wipe">${I.trash}Alle Daten löschen</button>
     <p class="tiny muted" style="text-align:center;margin:18px 0 0">Kraft ${APP_VERSION}</p>`;
 }
@@ -1132,6 +1317,37 @@ const A = {
   },
   'hide-install': () => { db.settings.hideInstall = true; save(); rerender(); },
 
+  /* Austausch */
+  send: () => openSend(false),
+  'send-scope': t => openSend(t.dataset.v === 'all'),
+  'send-share': async () => {
+    try { await navigator.share({ title: 'Kraft', text: out.text }); }
+    catch (e) { if (e && e.name !== 'AbortError') toast('Teilen nicht möglich – nutze „Kopieren“'); return; }
+    markSent('Einträge geteilt');
+  },
+  'send-copy': async () => {
+    try { await navigator.clipboard.writeText(out.text); } catch (e) { toast('Kopieren nicht möglich – nutze „Als Datei“'); return; }
+    markSent('Kopiert – jetzt im Messenger einfügen');
+  },
+  'send-file': () => {
+    const url = URL.createObjectURL(new Blob([out.json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = `kraft-eintraege-${today()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    markSent('Datei liegt in den Downloads – jetzt verschicken');
+  },
+  receive: () => openSheet(receiveSheet()),
+  'receive-text': () => { const v = $('#r-text').value; if (!v.trim()) { toast('Füge zuerst die Nachricht ein'); return; } openInbox(v); },
+  'receive-file': () => $('#receive-file').click(),
+  'inbox-apply': () => {
+    const plan = applyMerge(inbox.data);
+    inbox = null;
+    location.replace('#/');
+    toast(`${plural(plan.add.length + plan.upd.length + plan.del.length, 'Eintrag', 'Einträge')} übernommen`, 'check');
+  },
+  'inbox-close': () => { inbox = null; location.replace('#/'); },
+
   /* Personen */
   who: t => {
     const p = t.dataset.v, on = db.people.includes(p);
@@ -1139,6 +1355,7 @@ const A = {
     db.people = PEOPLE.filter(x => x === p ? !on : db.people.includes(x));
     save(); rerender();
   },
+  see: t => { ui.see = t.dataset.v; if (db.people.includes(ui.see)) ui.who = ui.see; rerender(); },
   person: t => { if (form) syncFormInputs(); ui.who = t.dataset.v; rerender(); },
   'gate-who': t => {
     const p = t.dataset.v, g = ui.gate;
@@ -1257,11 +1474,12 @@ const A = {
     const valid = s => ex.type === 'time' ? s.sec > 0 : ex.type === 'cardio' ? (s.m > 0 || s.sec > 0) : ex.type === 'carry' ? (s.kg > 0 || s.m > 0) : s.reps > 0;
     sets = sets.filter(valid);
     if (!sets.length) { toast(ex.type === 'time' ? 'Trag eine Zeit ein' : ex.type === 'cardio' ? 'Trag Meter oder Zeit ein' : 'Trag Wiederholungen ein'); return; }
-    const editing = !!form.logId;
+    const editing = !!form.logId && db.logs.some(l => l.id === form.logId);
     let log;
     if (editing) {
       log = db.logs.find(l => l.id === form.logId);
-      Object.assign(log, { sets, rpe: form.rpe, note: form.note.trim(), date: form.date });
+      Object.assign(log, { sets, rpe: form.rpe, note: form.note.trim(), date: form.date, upd: Date.now() });
+      delete log.rx;
     } else {
       log = { id: uid(), who, exId: ex.id, date: form.date || today(), ts: Date.now(), sets, rpe: form.rpe, note: form.note.trim() };
       db.logs.push(log);
@@ -1284,6 +1502,7 @@ const A = {
   'delete-log': () => {
     if (!confirm('Diesen Eintrag löschen?')) return;
     const exId = form.exId;
+    db.logs.filter(l => l.id === form.logId).forEach(bury);
     db.logs = db.logs.filter(l => l.id !== form.logId);
     save();
     form = null;
@@ -1358,6 +1577,7 @@ const A = {
     await closeSheet();
     toast(hadLogs ? 'Training gespeichert' : 'Training beendet', 'check');
     rerender();
+    if (hadLogs && outgoing(false).n) openSend(false);
   },
   'cancel-workout': () => {
     if (!confirm('Training abbrechen? Schon gespeicherte Einträge bleiben erhalten.')) return;
@@ -1388,13 +1608,15 @@ const A = {
     const n = id ? db.neuro.find(x => x.id === id) : { id: uid(), who: curWho(), ts: Date.now() };
     Object.assign(n, {
       date: $('#n-date').value || today(), system: $('#n-sys').value, exercise, page: $('#n-page').value.trim(),
-      test: $('#n-test').value, before: $('#n-before').value.trim(), after: $('#n-after').value.trim(), verdict: v.dataset.v,
+      test: $('#n-test').value, before: $('#n-before').value.trim(), after: $('#n-after').value.trim(), verdict: v.dataset.v, upd: Date.now(),
     });
+    delete n.rx;
     if (!id) db.neuro.push(n);
     save(); await closeSheet(); toast('Eingetragen', 'check'); rerender();
   },
   'neuro-delete': async t => {
     if (!confirm('Eintrag löschen?')) return;
+    db.neuro.filter(x => x.id === t.dataset.id).forEach(bury);
     db.neuro = db.neuro.filter(x => x.id !== t.dataset.id);
     save(); await closeSheet(); rerender();
   },
@@ -1407,17 +1629,19 @@ const A = {
   'test-edit': t => openSheet(testSheet(db.tests.find(x => x.id === t.dataset.id))),
   'test-save': async t => {
     const id = t.dataset.id;
-    const x = id ? db.tests.find(y => y.id === id) : { id: uid(), who: curWho() };
+    const x = id ? db.tests.find(y => y.id === id) : { id: uid(), who: curWho(), ts: Date.now() };
     const numOrEmpty = sel => { const v = $(sel).value.trim(); return v === '' ? '' : parseNum(v); };
     Object.assign(x, {
       date: $('#t-date').value || today(), vorbeuge: numOrEmpty('#t-vb'), einL: numOrEmpty('#t-l'), einR: numOrEmpty('#t-r'),
-      rotation: $('#t-rot').value.trim(), kraft: $('#t-k').value, note: $('#t-note').value.trim(),
+      rotation: $('#t-rot').value.trim(), kraft: $('#t-k').value, note: $('#t-note').value.trim(), upd: Date.now(),
     });
+    delete x.rx;
     if (!id) db.tests.push(x);
     save(); await closeSheet(); toast('Test gespeichert', 'check'); rerender();
   },
   'test-delete': async t => {
     if (!confirm('Test löschen?')) return;
+    db.tests.filter(x => x.id === t.dataset.id).forEach(bury);
     db.tests = db.tests.filter(x => x.id !== t.dataset.id);
     save(); await closeSheet(); rerender();
   },
@@ -1487,6 +1711,7 @@ document.addEventListener('change', e => {
   }
   if (t.id === 'e-type') syncExerciseSheet();
   if (t.id === 's-start') { db.settings.planStart = t.value; save(); toast(t.value ? 'Planstart gespeichert' : 'Planstart entfernt', 'check'); rerender(); }
+  if (t.id === 'receive-file' && t.files && t.files[0]) { t.files[0].text().then(x => openInbox(x)); return; }
   if (t.id === 'backup-file' && t.files && t.files[0]) {
     const reader = new FileReader();
     reader.onload = async () => {
@@ -1510,6 +1735,15 @@ document.addEventListener('focusin', e => {
   const t = e.target;
   if (t.matches && t.matches('input[data-f]')) setTimeout(() => { try { t.select(); } catch (x) { /* ignore */ } }, 0);
 });
+
+/* Kraft kann zweimal offen sein (App und Link im Browser): fremde Änderungen nachladen statt überschreiben */
+function syncStorage() {
+  if (localStorage.getItem(KEY) === raw) return;
+  db = loadDB();
+  if (!sheetOpen && !form) rerender();
+}
+window.addEventListener('storage', e => { if (e.key === KEY || e.key === null) syncStorage(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncStorage(); });
 
 /* ================= Start ================= */
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; if (!routeParts().length) rerender(); });
