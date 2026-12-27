@@ -4,7 +4,7 @@ const CATS = ['Push', 'Pull', 'Schulter & Arme', 'Beine', 'Hüfte & Po', 'Power'
 
 /* type: kg = Gewicht × Wdh. · bw = Körpergewicht (+ Zusatz-kg) · reps = nur Wdh. · time = halten (Sekunden)
          cardio = Strecke + Zeit · carry = Gewicht × Strecke · hall = Route + Grad 1–8 (Boulderhalle)
-         boulder = Route + Fontainebleau-Grad
+         uiaa = Route + UIAA-Grad · boulder = Route + Fontainebleau-Grad
    side = pro Seite */
 const POOL = [
   // Push
@@ -117,8 +117,8 @@ const POOL = [
     desc: 'Mit leichten Routen aufwärmen, dann steigern. Vor dem Einstieg Griffe und Tritte ansehen, aus den Beinen schieben und die Arme möglichst lang lassen. Zwischen schweren Versuchen ausreichend pausieren. Pro Route Name oder Farbe, Grad (1 = leicht, 8 = schwer) und Ergebnis eintragen.' },
 
   // Klettern
-  { id: 'klettern', name: 'Klettern', cat: 'Klettern', type: 'boulder',
-    desc: 'Vor dem Start Partnercheck: Gurt, Knoten und Sicherungsgerät gegenseitig prüfen. Mit leichten Routen aufwärmen, aus den Beinen schieben, Arme lang lassen und an guten Griffen ausschütteln. Pro Route Name oder Farbe, Fontainebleau-Grad und Ergebnis eintragen.' },
+  { id: 'klettern', name: 'Klettern', cat: 'Klettern', type: 'uiaa',
+    desc: 'Vor dem Start Partnercheck: Gurt, Knoten und Sicherungsgerät gegenseitig prüfen. Mit leichten Routen aufwärmen, aus den Beinen schieben, Arme lang lassen und an guten Griffen ausschütteln. Pro Route Name oder Farbe, UIAA-Grad und Ergebnis eintragen.' },
 ];
 
 

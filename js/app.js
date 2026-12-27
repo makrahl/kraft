@@ -2,9 +2,12 @@
 /* Kraft – Trainingslogbuch. Alle Daten bleiben lokal auf dem Gerät (localStorage). */
 
 const KEY = 'kraft.v1';
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const PEOPLE = ['Daniel', 'Martin'];
-const FB_NAME = 'Bouldern (Fontainebleau)';
+/* Diese Pool-Übungen hatten früher Fontainebleau-Grade (Art „boulder“): Bouldern bis 1.4, Klettern bis 1.5 */
+const NEW_SCALE = { bouldern: 'hall', klettern: 'uiaa' };
+const oldScale = e => e.type === 'boulder' && Object.keys(NEW_SCALE).includes(e.poolId);
+const keepOldScale = e => Object.assign(e, { name: `${e.poolId === 'bouldern' ? 'Bouldern' : 'Klettern'} (Fontainebleau)`, poolId: null });
 
 /* ================= Icons ================= */
 const I = {
@@ -73,10 +76,10 @@ function normalizeDB(d) {
   const f = freshDB();
   const n = Object.assign(f, d, { settings: Object.assign(f.settings, d.settings || {}) });
   n.people = PEOPLE.filter(p => (n.people || []).includes(p));
-  /* bis 1.4 hatte „Bouldern“ Fontainebleau-Grade: ohne Einträge auf 1–8 umstellen, mit Einträgen unverändert als eigene Übung behalten */
-  n.exercises.filter(e => e.type === 'boulder' && e.poolId === 'bouldern').forEach(e => {
-    if (n.logs.some(l => l.exId === e.id)) Object.assign(e, { poolId: null, name: FB_NAME });
-    else e.type = 'hall';
+  /* alte Skala: ohne Einträge umstellen, mit Einträgen unverändert als eigene Übung behalten */
+  n.exercises.filter(oldScale).forEach(e => {
+    if (n.logs.some(l => l.exId === e.id)) keepOldScale(e);
+    else { e.type = NEW_SCALE[e.poolId]; e.desc = POOL.find(p => p.id === e.poolId).desc; }
   });
   return n;
 }
@@ -120,14 +123,16 @@ const TYPES = {
   cardio: { label: 'Strecke + Zeit (Rudern)', fields: ['m', 'sec'] },
   carry: { label: 'Gewicht × Strecke', fields: ['kg', 'm'] },
   hall: { label: 'Route + Grad 1–8', fields: [] },
+  uiaa: { label: 'Route + UIAA-Grad', fields: [] },
   boulder: { label: 'Route + Fontainebleau-Grad', fields: [] },
 };
 /* Bouldern und Klettern: ein „Satz“ = eine Route { route, grade, res }. Skalen von leicht nach schwer */
 const SCALES = {
   hall: ['1', '2', '3', '4', '5', '6', '7', '8'],
+  uiaa: [...[3, 4, 5, 6, 7, 8, 9, 10].flatMap(n => [`${n}−`, `${n}`, `${n}+`]), '11−', '11'],
   boulder: ['3', '4', '4+', '5', '5+', '6A', '6A+', '6B', '6B+', '6C', '6C+', '7A', '7A+', '7B', '7B+', '7C', '7C+', '8A', '8A+', '8B'],
 };
-const isRoute = type => type === 'hall' || type === 'boulder';
+const isRoute = type => ['hall', 'uiaa', 'boulder'].includes(type);
 const RESULTS = { flash: 'Flash', top: 'Geschafft', proj: 'Projekt' };
 const gradeNo = (type, g) => SCALES[type].indexOf(g) + 1;
 const gradeText = (type, g) => type === 'hall' && g ? `Grad ${g}` : g || '';
@@ -173,6 +178,7 @@ function setText(ex, s) {
     case 'cardio': return [s.m ? `${fmtN(s.m)} m` : '', s.sec ? fmtSec(s.sec) : ''].filter(Boolean).join(' in ') || '–';
     case 'carry': return `${fmtN(s.kg)} kg × ${fmtN(s.m)} m`;
     case 'hall':
+    case 'uiaa':
     case 'boulder': return `${s.route ? s.route + ', ' : ''}${gradeText(ex.type, s.grade)}${s.res === 'top' ? '' : ` (${RESULTS[s.res]})`}`;
   }
   return '';
@@ -243,9 +249,10 @@ const METRICS = {
     { id: 'dist', label: 'Längste Strecke', fn: l => maxOf(l.sets, s => s.m), fmt: v => `${fmtN(v)} m` },
   ],
   hall: routeMetrics('hall'),
+  uiaa: routeMetrics('uiaa'),
   boulder: routeMetrics('boulder'),
 };
-const PR_METRIC = { kg: 'e1rm', bw: 'maxr', reps: 'maxr', time: 'maxs', cardio: 'pace', carry: 'top', hall: 'grade', boulder: 'grade' };
+const PR_METRIC = { kg: 'e1rm', bw: 'maxr', reps: 'maxr', time: 'maxs', cardio: 'pace', carry: 'top', hall: 'grade', uiaa: 'grade', boulder: 'grade' };
 const metricsFor = ex => METRICS[ex.type];
 const prMetric = ex => METRICS[ex.type].find(m => m.id === PR_METRIC[ex.type]);
 
@@ -297,6 +304,7 @@ function headline(ex, log) {
     }
     case 'carry': { const b = S.reduce((a, s) => s.kg > a.kg ? s : a, S[0]); return { big: fmtN(b.kg), unit: `kg × ${fmtN(b.m)} m` }; }
     case 'hall':
+    case 'uiaa':
     case 'boulder': {
       const no = s => gradeNo(ex.type, s.grade), done = S.filter(climbed), b = (done.length ? done : S).reduce((a, s) => no(s) > no(a) ? s : a);
       return { big: b.grade, unit: done.length ? `· ${plural(S.length, 'Route', 'Routen')}` : 'Projekt' };
@@ -1235,7 +1243,7 @@ function cleanPayload(p) {
     id: e.id, poolId: POOL.some(x => x.id === e.poolId) ? e.poolId : null, name: str(e.name, 80).trim() || 'Übung',
     cat: CATS.includes(e.cat) ? e.cat : 'Sonstiges', type: e.type, step: num(e.step) || 2.5, side: !!e.side,
   } : null);
-  ex.filter(e => e && e.type === 'boulder' && e.poolId === 'bouldern').forEach(e => { e.poolId = null; e.name = FB_NAME; });   // gesendet von Version 1.4
+  ex.filter(e => e && oldScale(e)).forEach(keepOldScale);   // gesendet von einer älteren Version
   return {
     logs: arr(p.logs).filter(l => okBase(l) && ex[l.exId] && Array.isArray(l.sets) && l.sets.length).map(l => ({
       ...base(l), ex: ex[l.exId], sets: l.sets.slice(0, 30).filter(Boolean).map(s => cleanSet(ex[l.exId], s)).filter(s => !isRoute(ex[l.exId].type) || s.grade), rpe: num(l.rpe) || null, note: str(l.note),
@@ -1820,7 +1828,7 @@ document.addEventListener('change', e => {
     const s = i === 'q' ? form.sets[0] : form.sets[+i];
     if (s) t.value = fmtField(f, s[f]);
   }
-  if (t.id === 'e-cat' && ['Bouldern', 'Klettern'].includes(t.value) && !$('#e-type').disabled) { $('#e-type').value = t.value === 'Bouldern' ? 'hall' : 'boulder'; syncExerciseSheet(); }
+  if (t.id === 'e-cat' && ['Bouldern', 'Klettern'].includes(t.value) && !$('#e-type').disabled) { $('#e-type').value = NEW_SCALE[t.value.toLowerCase()]; syncExerciseSheet(); }
   if (t.id === 'e-type') syncExerciseSheet();
   if (t.id === 's-start') { db.settings.planStart = t.value; save(); toast(t.value ? 'Planstart gespeichert' : 'Planstart entfernt', 'check'); rerender(); }
   if (t.id === 'receive-file' && t.files && t.files[0]) { t.files[0].text().then(x => openInbox(x)); return; }
