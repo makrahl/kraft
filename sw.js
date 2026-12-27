@@ -1,5 +1,5 @@
 /* Kraft – Service Worker: App funktioniert offline. Bei jeder neuen Version CACHE hochzählen. */
-const CACHE = 'kraft-v4';
+const CACHE = 'kraft-v5';
 const FILES = [
   './',
   './index.html',

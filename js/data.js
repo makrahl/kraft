@@ -1,9 +1,9 @@
 /* Kraft – Übungspool und Neuro-Inhalte */
 
-const CATS = ['Push', 'Pull', 'Schulter & Arme', 'Beine', 'Hüfte & Po', 'Power', 'Core', 'Nacken & Haltung', 'Rudern', 'Sonstiges'];
+const CATS = ['Push', 'Pull', 'Schulter & Arme', 'Beine', 'Hüfte & Po', 'Power', 'Core', 'Nacken & Haltung', 'Rudern', 'Bouldern', 'Sonstiges'];
 
 /* type: kg = Gewicht × Wdh. · bw = Körpergewicht (+ Zusatz-kg) · reps = nur Wdh. · time = halten (Sekunden)
-         cardio = Strecke + Zeit · carry = Gewicht × Strecke
+         cardio = Strecke + Zeit · carry = Gewicht × Strecke · boulder = Route + Schwierigkeitsgrad
    side = pro Seite */
 const POOL = [
   // Push
@@ -110,6 +110,10 @@ const POOL = [
     desc: 'Zügige Abschnitte im Wechsel mit lockeren Erholungsphasen. Technik: Beine – Rumpf – Arme, zurück in umgekehrter Reihenfolge. Pro Intervall Meter und Zeit eintragen.' },
   { id: 'rower-zone2', name: 'WaterRower locker (Zone 2)', cat: 'Rudern', type: 'cardio',
     desc: 'Gleichmäßig in Zone 2 (60–70 % HFmax) rudern, z. B. 5 Min einrudern oder 10 Min auslaufen.' },
+
+  // Bouldern
+  { id: 'bouldern', name: 'Bouldern', cat: 'Bouldern', type: 'boulder',
+    desc: 'Mit leichten Routen aufwärmen, dann steigern. Vor dem Einstieg Griffe und Tritte ansehen, aus den Beinen schieben und die Arme möglichst lang lassen. Zwischen schweren Versuchen ausreichend pausieren. Pro Route Name oder Farbe, Grad und Ergebnis eintragen.' },
 ];
 
 

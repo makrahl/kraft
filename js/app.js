@@ -2,7 +2,7 @@
 /* Kraft – Trainingslogbuch. Alle Daten bleiben lokal auf dem Gerät (localStorage). */
 
 const KEY = 'kraft.v1';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const PEOPLE = ['Daniel', 'Martin'];
 
 /* ================= Icons ================= */
@@ -113,7 +113,28 @@ const TYPES = {
   time: { label: 'Zeit halten', fields: ['sec'] },
   cardio: { label: 'Strecke + Zeit (Rudern)', fields: ['m', 'sec'] },
   carry: { label: 'Gewicht × Strecke', fields: ['kg', 'm'] },
+  boulder: { label: 'Route + Schwierigkeitsgrad', fields: [] },
 };
+/* Bouldern: ein „Satz“ = eine Route { route, grade, res }. Grade nach Fontainebleau, von leicht nach schwer */
+const GRADES = ['3', '4', '4+', '5', '5+', '6A', '6A+', '6B', '6B+', '6C', '6C+', '7A', '7A+', '7B', '7B+', '7C', '7C+', '8A', '8A+', '8B'];
+const RESULTS = { flash: 'Flash', top: 'Geschafft', proj: 'Projekt' };
+const gradeNo = g => GRADES.indexOf(g) + 1;
+const gradeName = n => GRADES[Math.round(n) - 1] || '';
+const climbed = s => s.res !== 'proj';
+/* Alle benannten Routen einer Übung, zuletzt gekletterte zuerst; ohne „who“ von beiden */
+function routesOf(exId, who) {
+  const map = new Map();
+  db.logs.filter(l => l.exId === exId && (!who || l.who === who)).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.ts - a.ts)
+    .forEach(l => l.sets.forEach(s => {
+      if (!s.route) return;
+      const k = `${s.route.toLowerCase()}|${s.grade}`;
+      const r = map.get(k) || { route: s.route, grade: s.grade, res: 'proj', days: new Set(), last: l.date };
+      if (s.res === 'flash' || (s.res === 'top' && r.res === 'proj')) r.res = s.res;
+      r.days.add(l.date);
+      map.set(k, r);
+    }));
+  return [...map.values()];
+}
 const FIELD = {
   kg: { label: 'kg', unit: 'kg', mode: 'decimal' },
   reps: { label: 'Wdh.', unit: 'Wdh.', mode: 'numeric' },
@@ -140,13 +161,19 @@ function setText(ex, s) {
     case 'time': return fmtSec(s.sec);
     case 'cardio': return [s.m ? `${fmtN(s.m)} m` : '', s.sec ? fmtSec(s.sec) : ''].filter(Boolean).join(' in ') || '–';
     case 'carry': return `${fmtN(s.kg)} kg × ${fmtN(s.m)} m`;
+    case 'boulder': return `${s.route ? s.route + ', ' : ''}${s.grade}${s.res === 'top' ? '' : ` (${RESULTS[s.res]})`}`;
   }
   return '';
 }
-const sameSet = (a, b) => ['kg', 'reps', 'add', 'sec', 'm'].every(k => (a[k] || 0) === (b[k] || 0));
+const sameSet = (a, b) => ['kg', 'reps', 'add', 'sec', 'm', 'route', 'grade', 'res'].every(k => (a[k] || 0) === (b[k] || 0));
 function logSummary(ex, log) {
   const s = log.sets;
   if (!s.length) return '–';
+  if (ex.type === 'boulder') {
+    const n = {};
+    s.map(x => setText(ex, x)).forEach(t => { n[' ' + t] = (n[' ' + t] || 0) + 1; });
+    return Object.entries(n).map(([t, c]) => (c > 1 ? `${c} ×` : '') + t).map(t => t.trim()).join(' · ');
+  }
   if (s.every(x => sameSet(x, s[0]))) {
     if (ex.type === 'kg') return `${s.length} × ${s[0].reps} @ ${fmtN(s[0].kg)} kg`;
     return (s.length > 1 ? `${s.length} × ` : '') + setText(ex, s[0]);
@@ -156,6 +183,9 @@ function logSummary(ex, log) {
   return s.map(x => setText(ex, x)).join(' · ');
 }
 function cleanSet(ex, s) {
+  if (ex.type === 'boulder') return {
+    route: String(s.route ?? '').trim().slice(0, 40), grade: GRADES.includes(s.grade) ? s.grade : '', res: Object.keys(RESULTS).includes(s.res) ? s.res : 'top',
+  };
   const o = {};
   TYPES[ex.type].fields.forEach(f => { o[f] = Number(s[f]) || 0; });
   return o;
@@ -192,8 +222,13 @@ const METRICS = {
     { id: 'top', label: 'Top-Gewicht', fn: l => maxOf(l.sets, s => s.kg), fmt: v => `${fmtN(v)} kg` },
     { id: 'dist', label: 'Längste Strecke', fn: l => maxOf(l.sets, s => s.m), fmt: v => `${fmtN(v)} m` },
   ],
+  boulder: [
+    { id: 'grade', label: 'Top-Grad', grade: true, fn: l => maxOf(l.sets.filter(climbed), s => gradeNo(s.grade)), fmt: gradeName },
+    { id: 'flash', label: 'Bester Flash', grade: true, fn: l => maxOf(l.sets.filter(s => s.res === 'flash'), s => gradeNo(s.grade)), fmt: gradeName },
+    { id: 'count', label: 'Geschafft', fn: l => l.sets.filter(climbed).length, fmt: fmtN },
+  ],
 };
-const PR_METRIC = { kg: 'e1rm', bw: 'maxr', reps: 'maxr', time: 'maxs', cardio: 'pace', carry: 'top' };
+const PR_METRIC = { kg: 'e1rm', bw: 'maxr', reps: 'maxr', time: 'maxs', cardio: 'pace', carry: 'top', boulder: 'grade' };
 const metricsFor = ex => METRICS[ex.type];
 const prMetric = ex => METRICS[ex.type].find(m => m.id === PR_METRIC[ex.type]);
 
@@ -244,6 +279,10 @@ function headline(ex, log) {
       return m ? { big: fmtN(m), unit: t ? `m · ${fmtSec(t)}` : 'm' } : { big: fmtSec(t), unit: '' };
     }
     case 'carry': { const b = S.reduce((a, s) => s.kg > a.kg ? s : a, S[0]); return { big: fmtN(b.kg), unit: `kg × ${fmtN(b.m)} m` }; }
+    case 'boulder': {
+      const done = S.filter(climbed), b = (done.length ? done : S).reduce((a, s) => gradeNo(s.grade) > gradeNo(a.grade) ? s : a);
+      return { big: b.grade, unit: done.length ? `· ${plural(S.length, 'Route', 'Routen')}` : 'Projekt' };
+    }
   }
   return { big: '–', unit: '' };
 }
@@ -305,6 +344,10 @@ function lineChart(ex, logs, m) {
   hi = Math.ceil((hi + step * 0.25) / step) * step;
   if (hi - lo < 2 * step) hi = lo + 2 * step;
   if (lo < 0 && Math.min(...data.map(d => d.v)) >= 0) { lo = 0; }
+  if (m.grade) {   // Achse nur mit ganzen Graden
+    lo = Math.min(...data.map(d => d.v)) - 1; hi = Math.max(...data.map(d => d.v)) + 1;
+    if ((hi - lo) % 2) hi++;
+  }
   const X = i => data.length === 1 ? L + (W - L - R) / 2 : L + i * (W - L - R) / (data.length - 1);
   const Y = v => { let t = (v - lo) / (hi - lo); if (m.low) t = 1 - t; return T + (1 - t) * (H - T - B); };
   const grid = [0, 0.5, 1].map(f => {
@@ -605,6 +648,12 @@ function viewExercise(id) {
           <div class="meta">${esc(fmtDate(l.date))}${l.rpe ? ` · RPE ${l.rpe}` : ''}${l.note ? ` · ${esc(l.note)}` : ''}</div></div>
         <span class="chev">${I.edit}</span></a>`).join('')}</div>` : '';
 
+  const routes = ex.type === 'boulder' ? routesOf(ex.id, who) : [];
+  const routeList = routes.length ? `<p class="section-title">Routen</p><div class="list">${routes.slice(0, 15).map(r => `<div class="row">
+        <span class="row-ic">${esc(r.grade)}</span>
+        <div class="grow"><div class="ttl">${esc(r.route)}</div><div class="meta">${plural(r.days.size, 'Tag', 'Tage')} · zuletzt ${esc(relDate(r.last))}</div></div>
+        <span class="pill ${{ flash: 'good', top: '', proj: 'warn' }[r.res]}">${RESULTS[r.res]}</span></div>`).join('')}</div>` : '';
+
   const info = (ex.desc || targetText(ex)) ? `<div class="card">
       ${targetText(ex) ? `<div class="small"><b>Ziel:</b> ${esc(targetText(ex))}</div>` : ''}
       ${ex.desc ? `<details class="howto"><summary>Ausführung anzeigen</summary><p>${esc(ex.desc)}</p></details>` : ''}
@@ -618,11 +667,12 @@ function viewExercise(id) {
     </header>
     ${persons.length > 1 ? `<div class="seg" role="group" aria-label="Person">${persons.map(p => `<button class="${p === who ? 'on' : ''}" aria-pressed="${p === who}" data-action="see" data-v="${p}">${p}</button>`).join('')}</div>` : ''}${hero}
     ${db.people.includes(who) ? `<a class="btn primary block" href="#/log/${ex.id}" style="margin-bottom:12px">${I.plus}Eintrag für heute</a>` : ''}
-    ${chart}${records}${info}${hist}`;
+    ${chart}${records}${routeList}${info}${hist}`;
 }
 
 /* ================= Ansicht: Eintragen ================= */
 function defaultSet(ex) {
+  if (ex.type === 'boulder') return { route: '', grade: '', res: 'top' };
   return { kg: 0, reps: ex.repMax || ex.repMin || (ex.type === 'bw' ? 5 : 8), add: 0, sec: ex.type === 'time' ? (ex.secMin || 30) : 0, m: 0 };
 }
 function initForm(ex, log, who, key) {
@@ -630,14 +680,30 @@ function initForm(ex, log, who, key) {
   if (log) { sets = clone(log.sets); rpe = log.rpe || null; note = log.note || ''; date = log.date; }
   else {
     const last = lastLog(ex.id, who);
-    if (last) sets = clone(last.sets);
+    if (ex.type === 'boulder') sets = [];
+    else if (last) sets = clone(last.sets);
     else if (ex.presetSets) sets = clone(ex.presetSets);
     else sets = Array.from({ length: ex.sets || 3 }, () => defaultSet(ex));
   }
   sets = sets.map(s => Object.assign(defaultSet(ex), s));
   if (!sets.length) sets = [defaultSet(ex)];
   const same = sets.every(s => sameSet(s, sets[0]));
-  form = drafts[key] = { key, who, exId: ex.id, logId: log ? log.id : null, mode: same ? 'quick' : 'sets', n: sets.length, sets, rpe, note, date };
+  form = drafts[key] = { key, who, exId: ex.id, logId: log ? log.id : null, mode: same && ex.type !== 'boulder' ? 'quick' : 'sets', n: sets.length, sets, rpe, note, date };
+}
+
+/* Bouldern: eine Karte je Route, bekannte Routen zum Antippen */
+function routeEditor(ex) {
+  const used = r => form.sets.some(s => s.route.trim().toLowerCase() === r.route.toLowerCase() && s.grade === r.grade);
+  const known = routesOf(ex.id).filter(r => !used(r)).slice(0, 12);
+  return form.sets.map((s, i) => `<div class="route">
+      <div class="r1"><input type="text" data-b="route" data-i="${i}" maxlength="40" value="${esc(s.route)}" placeholder="Route, z. B. Blau 12" aria-label="Route ${i + 1}" autocomplete="off">
+        <select data-b="grade" data-i="${i}" aria-label="Schwierigkeitsgrad Route ${i + 1}"><option value="">Grad</option>${GRADES.map(g => `<option ${g === s.grade ? 'selected' : ''}>${g}</option>`).join('')}</select>
+        <button class="del" data-action="del-set" data-i="${i}" aria-label="Route ${i + 1} entfernen">${I.x}</button></div>
+      <div class="seg" role="group" aria-label="Ergebnis Route ${i + 1}">${Object.entries(RESULTS).map(([k, l]) => `<button class="${k === s.res ? 'on' : ''}" aria-pressed="${k === s.res}" data-action="route-res" data-i="${i}" data-v="${k}">${l}</button>`).join('')}</div></div>`).join('') +
+    `<button class="btn block soft" data-action="add-route" style="margin-bottom:10px">${I.plus}Route hinzufügen</button>
+    ${known.length ? `<p class="small muted" style="margin:4px 4px 6px;font-weight:600">Bekannte Route auswählen</p>
+      <div class="chips">${known.map(r => `<button class="chip" data-action="use-route" data-route="${esc(r.route)}" data-grade="${esc(r.grade)}">${esc(r.route)} · ${esc(r.grade)}</button>`).join('')}</div>` : ''}
+    <p class="tiny muted" style="margin:0 4px 12px;line-height:1.5">Flash = im ersten Versuch geschafft. Projekt = noch nicht geschafft.</p>`;
 }
 
 const savedFor = (exId, p) => pass.done.has(p) || (inWorkout(exId) && !!doneLog(exId, p));
@@ -672,7 +738,9 @@ function viewLog(exId, logId) {
       <button class="pm" data-action="step" data-f="${f}" data-i="${i}" data-d="1" aria-label="mehr">+</button></div>`;
 
   let editor;
-  if (form.mode === 'quick') {
+  const boulder = ex.type === 'boulder';
+  if (boulder) editor = routeEditor(ex);
+  else if (form.mode === 'quick') {
     editor = stepper('n', 'q', form.n, 'Sätze') + fields.map(f => {
       const st = stepFor(ex, f);
       const lbl = f === 'kg' || f === 'add' ? `${FIELD[f].label} · Schritt ${fmtN(st)}` : f === 'add' ? FIELD[f].label : FIELD[f].label;
@@ -692,13 +760,13 @@ function viewLog(exId, logId) {
     </header>
     ${logId ? '' : personSeg(p => savedFor(ex.id, p))}
     ${lastBox}${suggest}
-    <div class="seg"><button class="${form.mode === 'quick' ? 'on' : ''}" data-action="mode" data-v="quick">Schnell</button><button class="${form.mode === 'sets' ? 'on' : ''}" data-action="mode" data-v="sets">Satz für Satz</button></div>
+    ${boulder ? '' : `<div class="seg"><button class="${form.mode === 'quick' ? 'on' : ''}" data-action="mode" data-v="quick">Schnell</button><button class="${form.mode === 'sets' ? 'on' : ''}" data-action="mode" data-v="sets">Satz für Satz</button></div>`}
     <div id="editor">${editor}</div>
     <div class="field" style="margin-top:6px"><span class="lbl">Anstrengung (RPE, optional)</span>
       <div class="rpe">${[6, 7, 8, 9, 10].map(r => `<button class="${form.rpe === r ? 'on' : ''}" data-action="rpe" data-v="${r}">${r}</button>`).join('')}</div></div>
     <div class="two">
       <div class="field"><label for="f-date">Datum</label><input type="date" id="f-date" value="${esc(form.date)}" max="${today()}"></div>
-      <div class="field"><label for="f-note">Notiz</label><input type="text" id="f-note" value="${esc(form.note)}" placeholder="z. B. Band grün"></div>
+      <div class="field"><label for="f-note">Notiz</label><input type="text" id="f-note" value="${esc(form.note)}" placeholder="z. B. ${boulder ? 'Name der Halle' : 'Band grün'}"></div>
     </div>
     <button class="btn primary block" data-action="save-log" style="min-height:56px;font-size:16px">${I.check}${next ? `Speichern · weiter zu ${next}` : 'Speichern'}</button>
     ${log ? `<button class="btn block danger" data-action="delete-log" style="margin-top:10px">${I.trash}Eintrag löschen</button>` : ''}`;
@@ -847,15 +915,18 @@ function finishSheet() {
 }
 function finishPart(w, who, mins) {
   const logs = db.logs.filter(l => l.who === who && l.date === w.date && l.ts >= w.startedAt);
-  const sets = sumOf(logs, l => l.sets.length);
+  const isB = l => (exById(l.exId) || {}).type === 'boulder';
+  const routes = logs.filter(isB).flatMap(l => l.sets);
+  const sets = sumOf(logs.filter(l => !isB(l)), l => l.sets.length);
   const vol = sumOf(logs, l => { const ex = exById(l.exId); return ex && ex.type === 'kg' ? sumOf(l.sets, s => s.kg * s.reps) : 0; });
   const prs = logs.filter(l => { const ex = exById(l.exId); if (!ex) return false; const all = logsOf(ex.id, who); const f = prFlags(ex, all); return f[all.findIndex(x => x.id === l.id)]; }).map(l => exById(l.exId).name);
   return `${both() ? `<p class="section-title" style="margin-top:0">${who}</p>` : ''}
     <div class="sum-grid">
       <div><b class="num">${new Set(logs.map(l => l.exId)).size}</b><span>Übungen</span></div>
-      <div><b class="num">${sets}</b><span>Sätze</span></div>
+      ${sets || !routes.length ? `<div><b class="num">${sets}</b><span>Sätze</span></div>` : ''}
       <div><b class="num">${mins} Min</b><span>Dauer</span></div>
-      ${vol > 0 ? `<div><b class="num">${fmtN(Math.round(vol))} kg</b><span>bewegtes Gewicht</span></div>` : `<div><b class="num">${sumOf(logs, l => sumOf(l.sets, s => s.reps || 0))}</b><span>Wiederholungen</span></div>`}
+      ${vol > 0 ? `<div><b class="num">${fmtN(Math.round(vol))} kg</b><span>bewegtes Gewicht</span></div>` : sets || !routes.length ? `<div><b class="num">${sumOf(logs, l => sumOf(l.sets, s => s.reps || 0))}</b><span>Wiederholungen</span></div>` : ''}
+      ${routes.length ? `<div><b class="num">${routes.filter(climbed).length} von ${routes.length}</b><span>Routen geschafft</span></div>` : ''}
     </div>
     ${prs.length ? `<div class="suggest" style="background:#FBF3DA;color:#7A5B00"><span style="color:var(--gold)">${I.crown.replace('<svg', '<svg width="22" height="22" style="fill:none;stroke:currentColor;stroke-width:1.8"')}</span><div class="grow"><b>Neue Rekorde</b><br><span class="small">${esc(prs.join(', '))}</span></div></div>` : ''}`;
 }
@@ -910,9 +981,9 @@ function exerciseSheet(ex) {
       <div class="field"><label for="e-type">Was wird erfasst?</label><select id="e-type" ${hasLogs ? 'disabled' : ''}>${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === e.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
     </div>
     ${hasLogs ? '<p class="tiny muted" style="margin:-8px 0 12px">Die Art lässt sich nicht mehr ändern, weil es schon Einträge gibt.</p>' : ''}
-    <p class="section-title" style="margin-top:6px">Ziel (optional, für den Progressions-Hinweis)</p>
+    <p class="section-title" data-for="goal" style="margin-top:6px">Ziel (optional, für den Progressions-Hinweis)</p>
     <div class="three">
-      <div class="field"><label for="e-sets">Sätze</label><input type="number" id="e-sets" inputmode="numeric" min="0" value="${e.sets || ''}"></div>
+      <div class="field" data-for="goal"><label for="e-sets">Sätze</label><input type="number" id="e-sets" inputmode="numeric" min="0" value="${e.sets || ''}"></div>
       <div class="field" data-for="reps"><label for="e-rmin">Wdh. von</label><input type="number" id="e-rmin" inputmode="numeric" min="0" value="${e.repMin || ''}"></div>
       <div class="field" data-for="reps"><label for="e-rmax">bis</label><input type="number" id="e-rmax" inputmode="numeric" min="0" value="${e.repMax || ''}"></div>
       <div class="field" data-for="time"><label for="e-smin">Sek. von</label><input type="number" id="e-smin" inputmode="numeric" min="0" value="${e.secMin || ''}"></div>
@@ -920,9 +991,9 @@ function exerciseSheet(ex) {
     </div>
     <div class="two">
       <div class="field" data-for="kg"><label for="e-step">kg-Schritte</label><select id="e-step">${[1, 1.25, 2, 2.5, 5].map(s => `<option value="${s}" ${s === (e.step || 2.5) ? 'selected' : ''}>${fmtN(s)} kg</option>`).join('')}</select></div>
-      <div class="field"><label for="e-rpe">RPE / Zone</label><input type="text" id="e-rpe" value="${esc(e.rpe || '')}" placeholder="z. B. 8"></div>
+      <div class="field" data-for="goal"><label for="e-rpe">RPE / Zone</label><input type="text" id="e-rpe" value="${esc(e.rpe || '')}" placeholder="z. B. 8"></div>
     </div>
-    <div class="field"><label for="e-hint">Hinweis</label><input type="text" id="e-hint" value="${esc(e.hint || '')}" placeholder="z. B. 90 s Pause"></div>
+    <div class="field" data-for="goal"><label for="e-hint">Hinweis</label><input type="text" id="e-hint" value="${esc(e.hint || '')}" placeholder="z. B. 90 s Pause"></div>
     <div class="err" id="e-err" hidden></div>
     <button class="btn primary block" data-action="save-exercise" data-id="${ex ? ex.id : ''}" style="min-height:54px">Speichern</button>
     ${ex ? `<button class="btn block danger" data-action="delete-exercise" data-id="${ex.id}" style="margin-top:10px">${I.trash}Übung entfernen</button>` : ''}`;
@@ -933,7 +1004,7 @@ function syncExerciseSheet() {
   const type = t.value;
   $$('[data-for]').forEach(el => {
     const f = el.dataset.for;
-    el.hidden = !(f === 'reps' ? ['kg', 'bw', 'reps'].includes(type) : f === 'time' ? type === 'time' : ['kg', 'bw', 'carry'].includes(type));
+    el.hidden = !(f === 'goal' ? type !== 'boulder' : f === 'reps' ? ['kg', 'bw', 'reps'].includes(type) : f === 'time' ? type === 'time' : ['kg', 'bw', 'carry'].includes(type));
   });
 }
 
@@ -1148,8 +1219,8 @@ function cleanPayload(p) {
   } : null);
   return {
     logs: arr(p.logs).filter(l => okBase(l) && ex[l.exId] && Array.isArray(l.sets) && l.sets.length).map(l => ({
-      ...base(l), ex: ex[l.exId], sets: l.sets.slice(0, 30).filter(Boolean).map(s => cleanSet(ex[l.exId], s)), rpe: num(l.rpe) || null, note: str(l.note),
-    })),
+      ...base(l), ex: ex[l.exId], sets: l.sets.slice(0, 30).filter(Boolean).map(s => cleanSet(ex[l.exId], s)).filter(s => ex[l.exId].type !== 'boulder' || s.grade), rpe: num(l.rpe) || null, note: str(l.note),
+    })).filter(l => l.sets.length),
     neuro: arr(p.neuro).filter(n => okBase(n) && ['+', '0', '-'].includes(n.verdict) && NEURO_SYSTEMS.includes(n.system)).map(n => ({
       ...base(n), system: n.system, exercise: str(n.exercise, 80), page: str(n.page, 40), test: str(n.test, 80), before: str(n.before, 60), after: str(n.after, 60), verdict: n.verdict,
     })),
@@ -1398,6 +1469,7 @@ const A = {
       step: parseNum($('#e-step').value) || 2.5, rpe: $('#e-rpe').value.trim(), hint: $('#e-hint').value.trim(),
     });
     if (!$('#e-type').disabled) ex.type = $('#e-type').value;
+    if (ex.type === 'boulder') Object.assign(ex, { sets: 0, repMin: 0, repMax: 0, secMin: 0, secMax: 0, rpe: '', hint: '' });
     if (ex.repMin && ex.repMax && ex.repMin > ex.repMax) [ex.repMin, ex.repMax] = [ex.repMax, ex.repMin];
     if (ex.secMin && ex.secMax && ex.secMin > ex.secMax) [ex.secMin, ex.secMax] = [ex.secMax, ex.secMin];
     if (!id) db.exercises.push(ex);
@@ -1453,9 +1525,24 @@ const A = {
   },
   'del-set': t => {
     syncFormInputs();
-    if (form.sets.length <= 1) { toast('Mindestens ein Satz'); return; }
+    const ex = exById(form.exId);
+    if (form.sets.length <= 1 && ex.type !== 'boulder') { toast('Mindestens ein Satz'); return; }
     form.sets.splice(+t.dataset.i, 1);
+    if (!form.sets.length) form.sets.push(defaultSet(ex));
     rerender();
+  },
+  'add-route': () => { syncFormInputs(); form.sets.push(defaultSet(exById(form.exId))); rerender(); },
+  'use-route': t => {
+    syncFormInputs();
+    const free = form.sets.find(s => !s.route.trim() && !s.grade);
+    const r = free || defaultSet(exById(form.exId));
+    r.route = t.dataset.route; r.grade = t.dataset.grade;
+    if (!free) form.sets.push(r);
+    rerender();
+  },
+  'route-res': t => {
+    form.sets[+t.dataset.i].res = t.dataset.v;
+    $$('button', t.parentElement).forEach(b => { b.classList.toggle('on', b === t); b.setAttribute('aria-pressed', b === t); });
   },
   rpe: t => { const v = +t.dataset.v; form.rpe = form.rpe === v ? null : v; $$('.rpe button').forEach(b => b.classList.toggle('on', +b.dataset.v === form.rpe)); },
   'apply-suggest': t => {
@@ -1471,9 +1558,13 @@ const A = {
     const ex = exById(form.exId), who = form.who;
     let sets = form.mode === 'quick' ? Array.from({ length: form.n }, () => ({ ...form.sets[0] })) : form.sets.map(s => ({ ...s }));
     sets = sets.map(s => cleanSet(ex, s));
-    const valid = s => ex.type === 'time' ? s.sec > 0 : ex.type === 'cardio' ? (s.m > 0 || s.sec > 0) : ex.type === 'carry' ? (s.kg > 0 || s.m > 0) : s.reps > 0;
+    if (ex.type === 'boulder') {
+      const open = sets.find(s => s.route && !s.grade);
+      if (open) { toast(`Wähle den Grad für „${open.route}“`); return; }
+    }
+    const valid = s => ex.type === 'boulder' ? !!s.grade : ex.type === 'time' ? s.sec > 0 : ex.type === 'cardio' ? (s.m > 0 || s.sec > 0) : ex.type === 'carry' ? (s.kg > 0 || s.m > 0) : s.reps > 0;
     sets = sets.filter(valid);
-    if (!sets.length) { toast(ex.type === 'time' ? 'Trag eine Zeit ein' : ex.type === 'cardio' ? 'Trag Meter oder Zeit ein' : 'Trag Wiederholungen ein'); return; }
+    if (!sets.length) { toast(ex.type === 'boulder' ? 'Trag eine Route oder einen Grad ein' : ex.type === 'time' ? 'Trag eine Zeit ein' : ex.type === 'cardio' ? 'Trag Meter oder Zeit ein' : 'Trag Wiederholungen ein'); return; }
     const editing = !!form.logId && db.logs.some(l => l.id === form.logId);
     let log;
     if (editing) {
@@ -1694,6 +1785,7 @@ document.addEventListener('input', e => {
     if (hit) { $('#n-sys').value = hit.system; if (!$('#n-page').value.trim() && hit.page) $('#n-page').value = hit.page; }
     return;
   }
+  if (t.dataset.b && form) { const s = form.sets[+t.dataset.i]; if (s) s[t.dataset.b] = t.value; return; }
   if (t.dataset.f && form) {
     const f = t.dataset.f, i = t.dataset.i;
     if (f === 'n') { const n = Math.round(parseNum(t.value)); if (n >= 1) form.n = Math.min(20, n); return; }
@@ -1709,6 +1801,7 @@ document.addEventListener('change', e => {
     const s = i === 'q' ? form.sets[0] : form.sets[+i];
     if (s) t.value = fmtField(f, s[f]);
   }
+  if (t.id === 'e-cat' && t.value === 'Bouldern' && !$('#e-type').disabled) { $('#e-type').value = 'boulder'; syncExerciseSheet(); }
   if (t.id === 'e-type') syncExerciseSheet();
   if (t.id === 's-start') { db.settings.planStart = t.value; save(); toast(t.value ? 'Planstart gespeichert' : 'Planstart entfernt', 'check'); rerender(); }
   if (t.id === 'receive-file' && t.files && t.files[0]) { t.files[0].text().then(x => openInbox(x)); return; }

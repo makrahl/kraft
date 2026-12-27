@@ -1,6 +1,6 @@
 # Kraft
 
-Trainingslogbuch fürs Handy: Übungen als Kacheln, Gewicht und Wiederholungen pro Session, Verlauf mit Diagramm, eigene Trainingstage und ein Neuro-Protokoll nach Lars Lienhard.
+Trainingslogbuch fürs Handy: Übungen als Kacheln, Gewicht und Wiederholungen pro Session, Verlauf mit Diagramm, Bouldern mit Route und Schwierigkeitsgrad (Fontainebleau-Skala), eigene Trainingstage und ein Neuro-Protokoll nach Lars Lienhard.
 
 **App:** https://makrahl.github.io/kraft/
 
